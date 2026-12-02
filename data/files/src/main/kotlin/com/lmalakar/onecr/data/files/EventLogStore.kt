@@ -41,23 +41,28 @@ class EventLogStore(
     private val logFile: File
         get() = File(logDir.apply { mkdirs() }, StorageLayout.EVENT_LOG_FILE)
 
+    /** Serializes append/trim/clear across threads (detection + recorder + sweep). */
+    private val ioLock = Any()
+
     /** Appends one entry (best effort — IO errors are swallowed, never thrown). */
     fun append(entry: EventLogEntry) {
         runCatching {
-            logFile.appendText(lineOf(entry) + "\n")
-            trimIfNeeded()
+            synchronized(ioLock) {
+                logFile.appendText(lineOf(entry) + "\n")
+                trimIfNeeded()
+            }
         }
     }
 
     /** Loads the newest [limit] entries, oldest first. */
     fun loadRecent(limit: Int = 100): List<EventLogEntry> {
-        val lines = runCatching { logFile.readLines() }.getOrDefault(emptyList())
+        val lines = runCatching { synchronized(ioLock) { logFile.readLines() } }.getOrDefault(emptyList())
         return lines.mapNotNull(::parseLine).takeLast(limit)
     }
 
     /** Wipes the log file. */
     fun clear() {
-        runCatching { logFile.delete() }
+        runCatching { synchronized(ioLock) { logFile.delete() } }
     }
 
     // ------------------------------------------------------------------
