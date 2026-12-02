@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.lmalakar.onecr.MainActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -81,6 +82,10 @@ class UpdateCoordinator(
     /** True after the user tapped Update but lacked the install grant. */
     private var awaitingInstallGrant = false
 
+    /** True while a GitHub check runs — a rotation must not start a second chain. */
+    @Volatile
+    private var checkInFlight = false
+
     private var lastCheckedVersion: String? = null
 
     // ------------------------------------------------------------------
@@ -89,12 +94,18 @@ class UpdateCoordinator(
 
     /** Checks GitHub once per [MainActivity] creation; idempotent per version. */
     fun checkOnLaunch() {
+        if (checkInFlight) return
         if (lastCheckedVersion == currentVersion && _available.value != null) return
         lastCheckedVersion = currentVersion
+        checkInFlight = true
         scope.launch {
-            when (val result = UpdateChecker(fetch).check(currentVersion)) {
-                is UpdateCheck.Available -> onUpdateFound(result.info)
-                is UpdateCheck.UpToDate, is UpdateCheck.Failed -> Unit
+            try {
+                when (val result = UpdateChecker(fetch).check(currentVersion)) {
+                    is UpdateCheck.Available -> onUpdateFound(result.info)
+                    is UpdateCheck.UpToDate, is UpdateCheck.Failed -> Unit
+                }
+            } finally {
+                checkInFlight = false
             }
         }
     }
@@ -120,6 +131,10 @@ class UpdateCoordinator(
     /** Cancel button: hide page + notification for this session. */
     fun dismissForSession() {
         _pageVisible.value = false
+        // An explicit cancel also cancels the pending "download after grant"
+        // intent — otherwise a later resume with the grant could silently
+        // start a download with no page and no notification (v0.3.9).
+        awaitingInstallGrant = false
         UpdateNotifier.cancel(appContext)
     }
 
@@ -139,23 +154,29 @@ class UpdateCoordinator(
      * show, and the row resets itself a few seconds later.
      */
     fun checkNow() {
+        if (checkInFlight) return
         if (_manualCheck.value == ManualCheck.Checking) return
         _manualCheck.value = ManualCheck.Checking
+        checkInFlight = true
         scope.launch {
-            when (val result = UpdateChecker(fetch).check(currentVersion)) {
-                is UpdateCheck.Available -> {
-                    _manualCheck.value = ManualCheck.Idle
-                    onUpdateFound(result.info)
-                }
-                is UpdateCheck.UpToDate -> {
-                    _manualCheck.value = ManualCheck.UpToDate
-                    // Quietly return the row to its resting state.
-                    delay(MANUAL_CHECK_RESULT_MS)
-                    if (_manualCheck.value == ManualCheck.UpToDate) {
+            try {
+                when (val result = UpdateChecker(fetch).check(currentVersion)) {
+                    is UpdateCheck.Available -> {
                         _manualCheck.value = ManualCheck.Idle
+                        onUpdateFound(result.info)
                     }
+                    is UpdateCheck.UpToDate -> {
+                        _manualCheck.value = ManualCheck.UpToDate
+                        // Quietly return the row to its resting state.
+                        delay(MANUAL_CHECK_RESULT_MS)
+                        if (_manualCheck.value == ManualCheck.UpToDate) {
+                            _manualCheck.value = ManualCheck.Idle
+                        }
+                    }
+                    is UpdateCheck.Failed -> _manualCheck.value = ManualCheck.Failed(result.reason)
                 }
-                is UpdateCheck.Failed -> _manualCheck.value = ManualCheck.Failed(result.reason)
+            } finally {
+                checkInFlight = false
             }
         }
     }
@@ -214,7 +235,15 @@ class UpdateCoordinator(
 
     fun startDownload() {
         val info = _available.value ?: return
-        if (_download.value is DownloadState.Running) return
+        // Claim the download state SYNCHRONOUSLY via CAS: the old
+        // check-then-launch let a fast double-tap (or a resumed auto-start
+        // overlapping a tap) run two downloads into the same target file
+        // and hand a corrupt APK to the installer (v0.3.9).
+        while (true) {
+            val current = _download.value
+            if (current is DownloadState.Running) return // already downloading
+            if (_download.compareAndSet(current, DownloadState.Running(0, null))) break
+        }
         scope.launch {
             downloadApk(info)
         }
@@ -222,7 +251,6 @@ class UpdateCoordinator(
 
     private suspend fun downloadApk(info: UpdateInfo) {
         val target = File(updateDir(), "oneCR-v${info.versionName}.apk")
-        _download.value = DownloadState.Running(0, null)
         val ok = withContext(Dispatchers.IO) {
             runCatching {
                 updateDir().mkdirs()
@@ -268,6 +296,9 @@ class UpdateCoordinator(
                     conn.disconnect()
                 }
             }.getOrElse { e ->
+                // Cancellation is not a download failure: rethrow so scope
+                // teardown stays prompt and cooperative.
+                if (e is CancellationException) throw e
                 _download.value = DownloadState.Failed(e.message ?: "download failed")
                 false
             }
