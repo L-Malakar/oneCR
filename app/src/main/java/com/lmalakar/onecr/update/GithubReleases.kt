@@ -27,12 +27,22 @@ data class UpdateInfo(
  */
 object GithubReleases {
 
-    const val LATEST_URL = "https://api.github.com/repos/L-Malakar/oneCR/releases/latest"
+    /** Where oneCR is published — every URL below derives from it. */
+    const val REPO = "L-Malakar/oneCR"
+
+    const val LATEST_URL = "https://api.github.com/repos/$REPO/releases/latest"
+
+    /**
+     * v0.3.8: the releases LIST endpoint. `/releases/latest` has two blind
+     * spots the list does not: a repo whose newest release is a draft or
+     * prerelease answers `latest` with 404, and some api.github.com edges
+     * serve stale 404s for minutes after a release is published. The list
+     * returns every published release, newest first, same quota cost.
+     */
+    const val LIST_URL = "https://api.github.com/repos/$REPO/releases?per_page=10"
 
     /** Header GitHub asks for on the REST API. */
     const val ACCEPT_HEADER = "application/vnd.github+json"
-
-    const val REPO = "L-Malakar/oneCR"
 
     /**
      * v0.3.7 fallback: the releases PAGE instead of the REST API. The
@@ -42,6 +52,14 @@ object GithubReleases {
      * outright. The page is CDN-fronted and rate-limit-free.
      */
     const val WEB_LATEST_URL = "https://github.com/$REPO/releases/latest"
+
+    /**
+     * v0.3.8: the plain releases page — the last-ditch web source. When even
+     * `releases/latest` misbehaves (empty repo, redirect quirk, cached 404),
+     * the list page still renders every published release with its
+     * `releases/tag/<tag>` links; the first one is the newest.
+     */
+    const val WEB_LIST_URL = "https://github.com/$REPO/releases"
 
     fun expandedAssetsUrl(tag: String): String =
         "https://github.com/$REPO/releases/expanded_assets/$tag"
@@ -70,16 +88,19 @@ object GithubReleases {
         }
 
     /**
-     * Resolves the latest release through the web page — the fallback path for
-     * when the REST API is rate-limited or unreachable (v0.3.7). The release
-     * page yields the tag; the expanded-assets fragment yields the APK asset;
-     * when even that fails, the canonical asset name this project has always
-     * published (`oneCR-v&lt;version&gt;.apk`) is derived from the tag. Notes and
-     * date are not available on this path — they stay empty, never fabricated.
+     * v0.3.7 fallback, hardened in v0.3.8: resolve the latest release
+     * through the web pages — no API quota, CDN-fronted. The `releases/latest`
+     * page yields the tag; when that page cannot be parsed (or serves a
+     * "no releases" body), the plain `/releases` list page is tried too. The
+     * expanded-assets fragment yields the APK asset; when even that fails,
+     * the canonical asset name this project has always published
+     * (`oneCR-v<version>.apk`) is derived from the tag. Notes and date are
+     * not available on this path — they stay empty, never fabricated.
      */
     suspend fun latestViaWeb(fetch: suspend (url: String) -> String?): UpdateInfo? {
-        val page = fetch(WEB_LATEST_URL) ?: return null
-        val tag = parseTagFromHtml(page) ?: return null
+        val tag = parseTagFromHtml(fetch(WEB_LATEST_URL).orEmpty())
+            ?: parseTagFromHtml(fetch(WEB_LIST_URL).orEmpty())
+            ?: return null
         val version = tag.trim().removePrefix("v").removePrefix("V")
         val apkUrl = fetch(expandedAssetsUrl(tag))
             ?.let { parseApkUrlFromAssetsHtml(it) }
@@ -100,6 +121,23 @@ object GithubReleases {
      */
     fun parseLatest(json: String): UpdateInfo? = runCatching {
         val root = MiniJson.parse(json) as? Map<*, *> ?: return null
+        releaseFrom(root)
+    }.getOrNull()
+
+    /**
+     * v0.3.8: extracts the newest installable release from a `releases`
+     * LIST JSON body. GitHub orders the array newest-first and includes
+     * drafts/prereleases, so the first entry carrying an `.apk` asset wins.
+     */
+    fun parseList(json: String): UpdateInfo? = runCatching {
+        val list = MiniJson.parse(json) as? List<*> ?: return null
+        list.firstNotNullOfOrNull { entry ->
+            (entry as? Map<*, *>)?.let { releaseFrom(it) }
+        }
+    }.getOrNull()
+
+    /** Shared field extraction for both the `latest` object and list items. */
+    private fun releaseFrom(root: Map<*, *>): UpdateInfo? {
         val tag = root["tag_name"] as? String ?: return null
         val htmlUrl = root["html_url"] as? String ?: return null
         val assets = root["assets"] as? List<*> ?: return null
@@ -112,14 +150,14 @@ object GithubReleases {
                 null
             }
         } ?: return null
-        UpdateInfo(
+        return UpdateInfo(
             versionName = tag.trim().removePrefix("v").removePrefix("V"),
             releaseNotes = (root["body"] as? String).orEmpty().trim(),
             apkUrl = apkUrl,
             releaseUrl = htmlUrl,
             publishedAt = (root["published_at"] as? String).orEmpty(),
         )
-    }.getOrNull()
+    }
 
     /**
      * True when [candidate] sorts after [current]. Segments compare
