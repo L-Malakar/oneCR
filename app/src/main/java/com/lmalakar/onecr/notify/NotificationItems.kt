@@ -153,12 +153,15 @@ object NotificationItems {
             }
 
             // ---- Errors ----------------------------------------------------------
+            // Index-tagged ids: two entries can share a millisecond (burst
+            // failures, 10–15 ms clock granularity), and duplicate LazyColumn
+            // keys crash composition (fixed v0.3.9).
             events.filter { it.kind == EventLogEntry.KIND_ERROR }
                 .takeLast(MAX_ERRORS)
-                .forEach { entry ->
+                .forEachIndexed { idx, entry ->
                     add(
                         NotificationItem(
-                            id = "error.${entry.timestampMillis}",
+                            id = "error.$idx.${entry.timestampMillis}",
                             severity = NotificationSeverity.ERROR,
                             title = "Error",
                             message = entry.message,
@@ -171,12 +174,13 @@ object NotificationItems {
             // ---- Activity log ----------------------------------------------------
             // Errors already surface in their own section above; keeping them in
             // the activity feed as well made every error appear twice (v0.2.3 fix).
+            // Index-tagged ids for the same-millisecond duplicate-key reason above.
             events.takeLast(MAX_LOGS).asReversed()
                 .filter { it.kind != EventLogEntry.KIND_ERROR }
-                .forEach { entry ->
+                .forEachIndexed { idx, entry ->
                     add(
                         NotificationItem(
-                            id = "log.${entry.timestampMillis}.${entry.kind}",
+                            id = "log.$idx.${entry.timestampMillis}.${entry.kind}",
                             severity = NotificationSeverity.LOG,
                             title = entry.message,
                             message = entry.message,
