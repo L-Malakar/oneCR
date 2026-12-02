@@ -6,6 +6,8 @@ import android.net.nsd.NsdServiceInfo
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Finds this phone's own adbd services via mDNS — the same discovery adb itself
@@ -36,7 +38,51 @@ class AdbDeviceFinder(private val context: Context) {
     fun discover(kind: Kind, timeoutMs: Long = 4000): List<FoundService> {
         val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return emptyList()
         val found = LinkedHashSet<FoundService>()
+        val foundLock = ReentrantLock()
         val done = CountDownLatch(1)
+        // NsdManager on API 30–32 resolves ONE service at a time — concurrent
+        // resolveService calls fail silently ("already in progress"). Serialize:
+        // resolve the first service, and pick up the next when it completes.
+        val pending = ArrayDeque<NsdServiceInfo>()
+        val resolveGate = ReentrantLock()
+        var resolving = false
+
+        fun resolveNext(nsd: NsdManager) {
+            val next = resolveGate.withLock {
+                if (resolving) return
+                pending.removeFirstOrNull()
+            } ?: return
+            resolveGate.withLock { resolving = true }
+            runCatching {
+                nsd.resolveService(
+                    next,
+                    object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = finishResolve(nsd)
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            val host = info.host?.hostAddress
+                            val port = info.port
+                            if (!host.isNullOrEmpty() && port > 0) {
+                                foundLock.withLock {
+                                    found.add(
+                                        FoundService(info.serviceName ?: "", host, port, kind),
+                                    )
+                                }
+                            }
+                            finishResolve(nsd)
+                        }
+
+                        private fun finishResolve(nsd: NsdManager) {
+                            resolveGate.withLock { resolving = false }
+                            resolveNext(nsd)
+                        }
+                    },
+                )
+            }.onFailure {
+                resolveGate.withLock { resolving = false }
+                resolveNext(nsd)
+            }
+        }
+
         val discoveryListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -44,26 +90,8 @@ class AdbDeviceFinder(private val context: Context) {
             }
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                // Resolve asynchronously; results race with the timeout window.
-                runCatching {
-                    nsd.resolveService(
-                        serviceInfo,
-                        object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
-                            override fun onServiceResolved(info: NsdServiceInfo) {
-                                val host = info.host?.hostAddress ?: return
-                                val port = info.port
-                                if (host.isNotEmpty() && port > 0) {
-                                    synchronized(found) {
-                                        found.add(
-                                            FoundService(info.serviceName ?: "", host, port, kind),
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                    )
-                }
+                resolveGate.withLock { pending.addLast(serviceInfo) }
+                resolveNext(nsd)
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
@@ -81,11 +109,15 @@ class AdbDeviceFinder(private val context: Context) {
 
         done.await(timeoutMs, TimeUnit.MILLISECONDS)
         runCatching { nsd.stopServiceDiscovery(discoveryListener) }
-        return synchronized(found) { found.toList() }
+        return foundLock.withLock { found.toList() }
     }
 
     companion object {
-        const val SERVICE_TYPE_PAIRING = "adb-tls-pairing._tcp."
-        const val SERVICE_TYPE_CONNECT = "adb-tls-connect._tcp."
+        // DNS-SD service types need the leading underscore (RFC 6335); adb
+        // advertises these exact strings (adb_mdns.h ADB_FULL_MDNS_SERVICE_TYPE).
+        // The old underscore-less types matched nothing, so discovery always
+        // came back empty (fixed v0.3.9).
+        const val SERVICE_TYPE_PAIRING = "_adb-tls-pairing._tcp."
+        const val SERVICE_TYPE_CONNECT = "_adb-tls-connect._tcp."
     }
 }
