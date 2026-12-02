@@ -193,8 +193,10 @@ object CaptureMain {
         }
 
         record.startRecording()
-        // Granted-rate marker on stderr (stdout carries PCM ONLY).
-        stderr.println("RATE|$rate")
+        // Granted-rate marker on stderr (stdout carries PCM ONLY). Reports the
+        // rate the HAL actually granted — AudioRecord coerces unsupported
+        // rates, so echoing the requested one could mislabel the WAV header.
+        stderr.println("RATE|${record.sampleRate}")
         stderr.flush()
 
         var exit = EXIT_OK
