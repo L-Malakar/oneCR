@@ -60,12 +60,15 @@ private const val RELEASES_URL = "https://github.com/L-Malakar/oneCR/releases"
 /**
  * Plain state for the About page's manual update check (v0.3.5). Kept in the
  * feature module so :app can map its richer coordinator state onto it without
- * a reverse dependency.
+ * a reverse dependency. v0.3.8 splits the failure into "GitHub never
+ * answered" ([failed]) and "GitHub answered but published nothing usable"
+ * ([noRelease]) — the two need different advice from the row.
  */
 data class UpdateCheckUi(
     val checking: Boolean = false,
     val upToDate: Boolean = false,
     val failed: Boolean = false,
+    val noRelease: Boolean = false,
 )
 
 /**
@@ -201,6 +204,13 @@ fun AboutScreen(
                     icon = Icons.Filled.SystemUpdate,
                     title = "Check for updates",
                     detail = "You're on the latest version",
+                    onClick = onCheckForUpdates,
+                )
+
+                updateCheck.noRelease -> AboutRow(
+                    icon = Icons.Filled.SystemUpdate,
+                    title = "Check for updates",
+                    detail = "GitHub holds no published oneCR release — tap to retry",
                     onClick = onCheckForUpdates,
                 )
 
