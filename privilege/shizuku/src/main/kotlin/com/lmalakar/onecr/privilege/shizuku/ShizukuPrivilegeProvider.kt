@@ -217,6 +217,9 @@ class ShizukuPrivilegeProvider(
                 controlWrite.close()
                 throw IOException("capture spawn failed: ${it.message}", it)
             }
+            // Binder dups the read end for the service; the app's own copy is
+            // ours to close — it leaked one FD per capture session (v0.3.9).
+            runCatching { control[0].close() }
 
             ShizukuCaptureStream(pcmPfd, controlWrite)
         }
@@ -316,7 +319,9 @@ class ShizukuPrivilegeProvider(
 
 /**
  * CaptureStream over two binder pipes: PCM from the service, stop control to
- * the service. awaitExit is EOF-based (the service pipe carries no exit code).
+ * the service. awaitExit blocks until [stop] or the timeout — exit codes are
+ * not transported over the binder pipe, so a natural process exit still
+ * returns null after the deadline (the engine never relies on it).
  */
 private class ShizukuCaptureStream(
     pcmPfd: ParcelFileDescriptor,
