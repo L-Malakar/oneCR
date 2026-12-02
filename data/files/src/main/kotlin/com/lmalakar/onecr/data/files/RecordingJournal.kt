@@ -48,6 +48,8 @@ data class SweepReport(
 class RecordingJournal(
     private val recordingsRoot: File,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    /** Surfaces journal write failures (disk full, OEM rename quirks) to the caller. */
+    private val onWriteError: (Throwable) -> Unit = {},
 ) {
 
     private fun dirOf(id: String): File = File(recordingsRoot, id)
@@ -127,7 +129,7 @@ class RecordingJournal(
             val session = parse(File(dir, StorageLayout.JOURNAL_FILE))
             if (session == null) {
                 if (hasAudio(dir)) {
-                    orphaned += RecordingSession(
+                    val synthetic = RecordingSession(
                         id = dir.name,
                         direction = DIRECTION_UNKNOWN,
                         source = SOURCE_UNKNOWN,
@@ -136,7 +138,11 @@ class RecordingJournal(
                         startedAt = dir.lastModified(),
                         state = STATE_ORPHANED,
                         orphanReason = REASON_JOURNAL_MISSING,
-                    ) to REASON_JOURNAL_MISSING
+                    )
+                    // Persist the decision — without a journal on disk the
+                    // sweep would re-report the same directory on every start.
+                    writeJournal(synthetic)
+                    orphaned += synthetic to REASON_JOURNAL_MISSING
                 }
                 continue
             }
@@ -193,14 +199,19 @@ class RecordingJournal(
         runCatching {
             val dir = dirOf(session.id).apply { mkdirs() }
             val tmp = File(dir, StorageLayout.JOURNAL_FILE + ".tmp")
-            tmp.writeText(serialize(session))
-            if (!tmp.renameTo(journalFile(session.id))) {
-                // Fall back to a plain write when rename fails (e.g. across
-                // mount points on some OEMs) — same content, less atomicity.
-                journalFile(session.id).writeText(tmp.readText())
-                tmp.delete()
+            try {
+                tmp.writeText(serialize(session))
+                if (!tmp.renameTo(journalFile(session.id))) {
+                    // Fall back to a plain write when rename fails (e.g. across
+                    // mount points on some OEMs) — same content, less atomicity.
+                    journalFile(session.id).writeText(tmp.readText())
+                    tmp.delete()
+                }
+            } finally {
+                // A failed rename must not leave debris the sweep keeps tripping over.
+                if (tmp.exists()) runCatching { tmp.delete() }
             }
-        }
+        }.onFailure(onWriteError)
     }
 
     private fun serialize(s: RecordingSession): String = buildString {
