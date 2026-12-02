@@ -200,6 +200,119 @@ class UpdateCheckerTest {
         val checker = UpdateChecker(fetch = { null })
         assertTrue(checker.check("0.3.6") is UpdateCheck.Failed)
     }
+
+    // ---- v0.3.8: the four-source chain and the honest failure reasons ----
+
+    /** The `releases` LIST payload: a prerelease without an APK, then 0.3.8. */
+    private val listJson = """
+        [
+          {
+            "html_url": "https://github.com/L-Malakar/oneCR/releases/tag/v0.3.9-rc1",
+            "tag_name": "v0.3.9-rc1",
+            "name": "oneCR v0.3.9-rc1",
+            "body": "",
+            "draft": false,
+            "prerelease": true,
+            "published_at": "2026-12-01T10:00:00Z",
+            "assets": []
+          },
+          {
+            "html_url": "https://github.com/L-Malakar/oneCR/releases/tag/v0.3.8",
+            "tag_name": "v0.3.8",
+            "name": "oneCR v0.3.8",
+            "body": "### Fixed\r\n- the update check",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-02T09:00:00Z",
+            "assets": [
+              {
+                "name": "oneCR-v0.3.8.apk",
+                "browser_download_url": "https://github.com/L-Malakar/oneCR/releases/download/v0.3.8/oneCR-v0.3.8.apk"
+              }
+            ]
+          }
+        ]
+    """.trimIndent()
+
+    @Test
+    fun `parses the newest installable release out of the list`() {
+        val info = GithubReleases.parseList(listJson)
+        assertEquals("0.3.8", info!!.versionName) // the apk-less prerelease is skipped
+        assertEquals(
+            "https://github.com/L-Malakar/oneCR/releases/download/v0.3.8/oneCR-v0.3.8.apk",
+            info.apkUrl,
+        )
+        assertEquals("2026-12-02T09:00:00Z", info.publishedAt)
+        assertTrue(info.releaseNotes.contains("update check"))
+    }
+
+    @Test
+    fun `list endpoint rescues a blind-spotted latest`() = kotlinx.coroutines.runBlocking {
+        // /releases/latest 404s when the newest release is a draft/prerelease
+        // or right after publishing — the list still answers.
+        val checker = UpdateChecker(fetch = { url ->
+            when (url) {
+                GithubReleases.LATEST_URL -> null
+                GithubReleases.LIST_URL -> listJson
+                else -> null
+            }
+        })
+        val result = checker.check("0.3.7")
+        assertTrue(result is UpdateCheck.Available)
+        assertEquals("0.3.8", (result as UpdateCheck.Available).info.versionName)
+    }
+
+    @Test
+    fun `reachable GitHub without any release is no-release, not network`() =
+        kotlinx.coroutines.runBlocking {
+            // Every endpoint answers 200 with a "nothing here" page.
+            val empty = "<html>There aren't any releases here</html>"
+            val checker = UpdateChecker(fetch = { empty })
+            val result = checker.check("0.3.7")
+            assertTrue(result is UpdateCheck.Failed)
+            assertEquals(UpdateCheck.REASON_NO_RELEASE, (result as UpdateCheck.Failed).reason)
+        }
+
+    @Test
+    fun `unreachable GitHub stays a network failure`() = kotlinx.coroutines.runBlocking {
+        val checker = UpdateChecker(fetch = { null })
+        val result = checker.check("0.3.7")
+        assertEquals(UpdateCheck.REASON_NETWORK, (result as UpdateCheck.Failed).reason)
+    }
+
+    @Test
+    fun `web list page rescues a tagless latest page`() = kotlinx.coroutines.runBlocking {
+        // The releases/latest page serves its tagless "no releases" body; the
+        // plain /releases page still lists every published tag.
+        val listPageHtml = """
+            <html><body>
+            <a href="/L-Malakar/oneCR/releases/tag/v0.3.8">oneCR v0.3.8</a>
+            <a href="/L-Malakar/oneCR/releases/tag/v0.3.7">oneCR v0.3.7</a>
+            </body></html>
+        """.trimIndent()
+        val assets38Html = """
+            <div id="assets">
+            <a href="/L-Malakar/oneCR/releases/download/v0.3.8/oneCR-v0.3.8.apk">oneCR-v0.3.8.apk</a>
+            </div>
+        """.trimIndent()
+        val checker = UpdateChecker(fetch = { url ->
+            when {
+                url.startsWith("https://api.github.com/") -> null // quota spent
+                url == GithubReleases.WEB_LATEST_URL -> "<html>no releases here</html>"
+                url == GithubReleases.WEB_LIST_URL -> listPageHtml
+                url.contains("expanded_assets") -> assets38Html
+                else -> null
+            }
+        })
+        val result = checker.check("0.3.7")
+        assertTrue(result is UpdateCheck.Available)
+        val info = (result as UpdateCheck.Available).info
+        assertEquals("0.3.8", info.versionName)
+        assertEquals(
+            "https://github.com/L-Malakar/oneCR/releases/download/v0.3.8/oneCR-v0.3.8.apk",
+            info.apkUrl,
+        )
+    }
 }
 
 class MiniJsonTest {
