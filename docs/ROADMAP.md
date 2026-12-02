@@ -48,6 +48,7 @@ Status legend: [ ] planned, [~] in progress, [x] done.
 - [x] v0.3.1: the v0.2.6 UI/UX layer restored on top of the bridge (the v0.3.0 build had shipped an older UI base); versionCode regression fixed
 - [x] v0.3.4: in-app updater (GitHub `releases/latest` check → update page above everything → Cancel/Update notification actions → APK download → automatic installer hand-off); About promoted to a standalone page behind the ⓘ top-bar icon; minimal-copy UI restyle; CI hardened (mirror gated off on runners, wrapper validation, job timeouts)
 - [x] v0.3.7: updater reliability — the "Couldn't reach GitHub" fix. The unauthenticated `api.github.com` quota (60/h per IP) is exhausted within minutes on carrier-grade NAT; the check now falls back to the CDN-fronted `releases/latest` page + `expanded_assets` fragment, with the canonical asset name as the last resort and an explicit User-Agent on every request
+- [x] v0.3.8: updater honesty — the four-source chain (API `releases/latest` → API `releases` list → CDN latest page → CDN `/releases` page) so a draft/prerelease newest release, a stale post-publish 404 or a spent quota can no longer fail a check while a release exists; failure reasons split into "network" vs. "no published release" and rendered differently on the About row
 
 ## M3 — Audio capture engine
 - [x] Shell capture dex (`probe`/`start`/`stop`, PCM over pipe FD) — **landed in v0.3.6** (`CaptureMain` spawned via `app_process` as UID 2000; dedicated `shell,v2:` TLS session on embedded ADB, binder pipes on Shizuku)
