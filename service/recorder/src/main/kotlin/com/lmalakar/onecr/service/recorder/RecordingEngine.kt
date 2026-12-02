@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -94,6 +95,19 @@ class RecordingEngine(
     @Volatile
     private var session: Session? = null
 
+    /** Guards the single-session slot: concurrent [start]s claim it atomically. */
+    private val sessionLock = Any()
+
+    // ---- Live input level (v0.3.9 — M3 diagnostics completion) ----
+
+    /**
+     * RMS of the stream the pump is writing, as a 0..1 fraction of full scale,
+     * refreshed ~10x/s while a session is live and reset to 0 when it ends.
+     * The Settings capture card renders it as a live meter.
+     */
+    private val _liveLevel = MutableStateFlow(0f)
+    val liveLevel: StateFlow<Float> = _liveLevel.asStateFlow()
+
     // ---- VoIP dual-path capture (v0.3.7) ----
 
     private val _voipArmed = MutableStateFlow(false)
@@ -142,6 +156,8 @@ class RecordingEngine(
         phone: String? = null,
         voip: Boolean = false,
     ): Result<Unit> {
+        // Fast rejection before opening anything; the authoritative claim
+        // happens under [sessionLock] right before the journal is written.
         if (session != null) {
             return Result.failure(IllegalStateException("a recording is already active"))
         }
@@ -149,6 +165,12 @@ class RecordingEngine(
         val id = UUID.randomUUID().toString()
         val dir = File(File(appContext.filesDir, StorageLayout.RECORDINGS_ROOT), id)
         val startedAt = time.nowMillis()
+
+        // Opened sources are tracked so a failure between open and claim can
+        // never leak the privileged capture process (it would keep the mic
+        // until its own max-duration guard, hours later).
+        var opened: PcmSource? = null
+        var claimed: Session? = null
 
         try {
             val source: PcmSource
@@ -180,13 +202,25 @@ class RecordingEngine(
                 sourceLabel = captureSource.name
                 fileName = streamFile(captureSource)
             }
+            opened = source
 
             val granted = source.grantedSampleRateHz.takeIf { it > 0 } ?: 16_000
             val wavFile = File(File(dir, StorageLayout.RAW_SUBDIR), fileName)
             val wav = WavWriter.create(wavFile, granted, channels = 1)
 
             val active = Session(id, dir, wav, wavFile, source, trigger, sourceLabel, fileName)
-            session = active
+
+            // Atomic claim of the single session slot: a manual double-tap
+            // racing an auto capture can no longer produce two overlapping
+            // sessions (the loser fails cleanly with its source closed).
+            synchronized(sessionLock) {
+                if (session != null) {
+                    throw IllegalStateException("a recording is already active")
+                }
+                session = active
+                claimed = active
+            }
+            opened = null // ownership moved into the session
 
             // The journal is written only once the stream is actually up: a
             // failed start leaves nothing behind, a crash mid-call leaves a
@@ -211,6 +245,7 @@ class RecordingEngine(
                 phone = phone,
                 trigger = trigger,
             )
+            _liveLevel.value = 0f
             startRecordingService(voip = voip)
             log(
                 EventLogEntry.KIND_SERVICE,
@@ -222,14 +257,35 @@ class RecordingEngine(
             )
             return Result.success(Unit)
         } catch (t: Throwable) {
+            // A source opened but never claimed is ours to close.
+            opened?.let { runCatching { it.close() } }
+            // A claim that later failed (journal/service/…) releases the slot.
+            synchronized(sessionLock) {
+                if (claimed != null && session === claimed) session = null
+            }
             return failSession(id, dir, t)
         }
     }
 
-    /** Best-effort stop: sends the control word; the pump loop finalizes. */
+    /**
+     * Best-effort stop: sends the control word; the pump loop finalizes.
+     *
+     * A wedged capture process (HAL death, control word never consumed)
+     * would otherwise hold the session until its own max-duration guard —
+     * so the stream is force-closed after a grace period, which unblocks
+     * the pump and finalizes the take regardless.
+     */
     fun stop() {
         val active = session ?: return
         runCatching { active.source.stop() }
+        scope.launch {
+            delay(STOP_GRACE_MS)
+            val stillActive = synchronized(sessionLock) { session } ?: return@launch
+            if (stillActive === active) {
+                logger.w(TAG, "capture did not end within ${STOP_GRACE_MS / 1000}s — closing the stream")
+                runCatching { stillActive.source.close() }
+            }
+        }
     }
 
     /** Runs the audio probe now (Settings diagnostics + source selection). */
@@ -370,6 +426,7 @@ class RecordingEngine(
         val self = this
         Thread({
             val buf = ByteArray(PUMP_BUFFER_BYTES)
+            var lastLevelTick = 0L
             try {
                 val input = source.pcm
                 while (true) {
@@ -382,6 +439,14 @@ class RecordingEngine(
                     if (usable > 0) {
                         wav.writePcm(buf, usable)
                         bytes.addAndGet(usable.toLong())
+                        // Live input level (v0.3.9): RMS of the newest chunk,
+                        // throttled to ~10 updates/s — the diagnostics meter
+                        // does not need every 16 KiB chunk.
+                        val now = System.currentTimeMillis()
+                        if (now - lastLevelTick >= LEVEL_TICK_MS) {
+                            lastLevelTick = now
+                            _liveLevel.value = computeLevel(buf, usable)
+                        }
                     }
                 }
             } catch (_: Throwable) {
@@ -399,12 +464,28 @@ class RecordingEngine(
         Unit
     }
 
+    /** RMS of a s16-LE mono chunk as a 0..1 fraction of full scale. */
+    private fun computeLevel(buf: ByteArray, length: Int): Float {
+        if (length < 2) return 0f
+        var sum = 0.0
+        var i = 0
+        val frames = length / 2
+        while (i < length) {
+            val sample = ((buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8)).toShort().toInt()
+            sum += sample.toDouble() * sample
+            i += 2
+        }
+        val rms = kotlin.math.sqrt(sum / frames)
+        return (rms / 32_768.0).toFloat().coerceIn(0f, 1f)
+    }
+
     /** Confined finalization: patch WAV, close stream, update journal + UI. */
     private fun finalize(active: Session, reason: String) {
         if (!active.finalizing.compareAndSet(false, true)) return
-        session = null
+        synchronized(sessionLock) { session = null }
 
         _state.value = UiState.Finalizing(active.id)
+        _liveLevel.value = 0f
         runCatching { active.wav.finalize() }
         runCatching { active.wav.close() }
         runCatching { active.source.close() }
@@ -416,7 +497,12 @@ class RecordingEngine(
 
         // The raw stream is the final artifact in this M3 step (the mixer that
         // would produce final/audio.wav arrives with per-speaker capture).
-        val relativePath = StorageLayout.recordingRawDir(active.id) + "/" + active.fileName
+        // Path is RELATIVE TO THE JOURNAL ROOT (filesDir/recordings): the
+        // journal resolves it against its own root, so the StorageLayout's
+        // filesDir-relative form must NOT be used here — prefixing `recordings`
+        // again made every finalize fail its existence check and got every
+        // take swept to orphaned (fixed in v0.3.9).
+        val relativePath = "${active.id}/${StorageLayout.RAW_SUBDIR}/${active.fileName}"
         val finalized = runCatching {
             journal.finalize(
                 id = active.id,
@@ -491,5 +577,11 @@ class RecordingEngine(
     companion object {
         private const val TAG = "RecordingEngine"
         private const val PUMP_BUFFER_BYTES = 16 * 1024
+
+        /** Live-level refresh period for the diagnostics meter. */
+        private const val LEVEL_TICK_MS = 100L
+
+        /** Force-close grace after [stop] when the stream never delivers EOF. */
+        private const val STOP_GRACE_MS = 5_000L
     }
 }
