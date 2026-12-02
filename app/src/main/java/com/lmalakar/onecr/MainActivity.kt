@@ -54,7 +54,12 @@ class MainActivity : AppCompatActivity() {
 
         // v0.3.3: check GitHub for a newer release on every app open.
         container.updateCoordinator.checkOnLaunch()
-        handleUpdateIntent(intent)
+        // Skip on recreation (rotation, dark-mode toggle): the notification
+        // that started a dead activity becomes the launch intent, and a fresh
+        // instance's handledIntentHash is 0 — so a CANCELLED update page would
+        // re-open itself on every recreation (v0.3.9). A restore must not
+        // replay the page; onNewIntent delivers taps while alive.
+        handleUpdateIntent(intent, isRestore = savedInstanceState != null)
 
         setContent {
             // v0.2.1 theme setting: SYSTEM follows the OS, LIGHT/DARK are pinned.
@@ -83,7 +88,8 @@ class MainActivity : AppCompatActivity() {
         handleUpdateIntent(intent)
     }
 
-    private fun handleUpdateIntent(intent: Intent?) {
+    private fun handleUpdateIntent(intent: Intent?, isRestore: Boolean = false) {
+        if (isRestore) return
         if (intent?.getBooleanExtra(UpdateCoordinator.EXTRA_SHOW_UPDATE_PAGE, false) == true) {
             val hash = intent.hashCode()
             if (hash != handledIntentHash) {
