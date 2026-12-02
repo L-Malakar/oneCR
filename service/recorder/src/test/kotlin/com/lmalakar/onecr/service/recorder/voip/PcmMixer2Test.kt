@@ -118,6 +118,58 @@ class PcmMixer2Test {
         assertTrue(dst.all { it == 0.toByte() })
     }
 
+    @Test
+    fun `an ended path does not stall the surviving one (v0-3-9)`() {
+        val m = PcmMixer2()
+        m.pushA(le16(10))
+        m.pushB(le16(100))
+        val dst = ByteArray(8)
+        assertEquals(2, m.mixInto(dst)) // 10 + 100
+        // A dies mid-call (projection revoked): its end is signalled with closeA.
+        m.closeA()
+        m.pushB(le16(7) + le16(9))
+        // The survivor must keep flowing — no frozen min() at zero. Both
+        // buffered frames pass through in one call (dst is big enough).
+        assertEquals(4, m.mixInto(dst))
+        assertEquals(7, s16(dst, 0))
+        assertEquals(9, s16(dst, 2))
+        m.closeB()
+        assertTrue(m.isDrained)
+    }
+
+    @Test
+    fun `an ended path's buffered tail drains mixed into the survivor (v0-3-9)`() {
+        val m = PcmMixer2()
+        m.pushA(le16(1) + le16(2) + le16(3)) // A queued 3 frames
+        m.closeA()                            // then A ends before B catches up
+        m.pushB(le16(100) + le16(200))
+        val dst = ByteArray(8)
+        // Overlap mixes (1+100, 2+200); A's tail frame 3 passes through after.
+        assertEquals(4, m.mixInto(dst))
+        assertEquals(101, s16(dst, 0))
+        assertEquals(202, s16(dst, 2))
+        assertEquals(2, m.mixInto(dst))
+        assertEquals(3, s16(dst, 0))
+        m.closeB()
+        assertTrue(m.isDrained)
+    }
+
+    @Test
+    fun `a live path still waits for its peer before any close (regression)`() {
+        val m = PcmMixer2()
+        m.pushA(le16(5))
+        m.pushB(le16(50))
+        val dst = ByteArray(8)
+        assertEquals(2, m.mixInto(dst))
+        // B's carry momentarily empty while both live: A must WAIT (0), not
+        // pass through unmixed — real readers never deliver in lockstep.
+        m.pushA(le16(6))
+        assertEquals(0, m.mixInto(dst))
+        m.pushB(le16(60))
+        assertEquals(2, m.mixInto(dst))
+        assertEquals(66, s16(dst, 0))
+    }
+
     private infix fun ByteArray.plus(other: ByteArray): ByteArray =
         this + other
 }
