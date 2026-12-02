@@ -4,6 +4,78 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.7] — 2026-12-02
+
+The VoIP capture release. **oneCR now records internet calls too** — the
+M3 dual-path mix that v0.3.6 called "the next M3 step" ships here, and with
+it the fix for the update checker that kept failing on mobile networks.
+
+### Added
+- **VoIP dual-path capture (M3).** Settings → Capture → **Arm VoIP capture**
+  walks the arming flow: the microphone permission first (optional — the mix
+  degrades to playback-only when declined), then the system MediaProjection
+  consent dialog. The armed recorder service parks on a foreground notice
+  with the `mediaProjection|microphone` FGS types and stays armed across
+  sessions until disarmed — `startForeground` picks the type per session kind
+  (specialUse for shell sessions as in v0.3.6), and the typed service is
+  started *before* the engine claims the projection, as Android 14 requires.
+  Consent is requested per session: Android demands fresh consent for every
+  MediaProjection, so arming in Settings is the repeatable opt-in.
+- **The dual-path source (`voip.VoipPcmSource`).** While armed, a detected
+  internet call with auto-record on records **playback capture**
+  (MediaProjection; MEDIA/GAME/UNKNOWN usages) plus the app's own
+  **microphone**. Three threads (two bounded-queue readers, one mixer) feed
+  a piped PCM stream the engine pumps into the normal WAV — and the raw
+  per-path streams are kept beside it (`playback.wav` / `mic.wav`) for the
+  M5 per-speaker labeling. Gated twice: the persisted
+  auto-record-internet-calls switch AND the armed session.
+- **The mixer (`voip.PcmMixer2`).** Real-time sources never deliver in
+  lockstep, so each input keeps a bounded carry buffer; the mixer consumes
+  `min(framesA, framesB)` as a saturating sum and passes a lone path through
+  untouched — a one-path recording is still a recording. Pure JVM, unit
+  tested (the carry math, whole-frame rules, and the memory guard for a
+  stalled consumer).
+- **`PcmSource` — one engine, two sources.** The shell stream
+  (`CaptureStream` → `ShellPcmSource`) and the VoIP mix implement the same
+  small interface (PCM stream + granted rate + stop), so the v0.3.6 engine,
+  journal and notification treat cellular and VoIP sessions identically.
+- **Honest capability notes, in the app and in the docs.** Android never
+  exposes another app's voice stream to playback capture
+  (`USAGE_VOICE_COMMUNICATION` is protected by policy) — the playback path
+  catches the media-style audio around a call; the far end reaches the
+  microphone acoustically (speakerphone recommended), and while the VoIP app
+  itself captures voice, some devices silence oneCR's mic path (concurrent
+  capture policy) — the mix degrades to whichever path delivers audio and
+  notes it in the event log. VoIP capture needs **Android 10+ (API 29+)**,
+  checked at runtime with a clear error otherwise.
+- **New manifest lines.** `RECORD_AUDIO` (the optional mic path),
+  `FOREGROUND_SERVICE_MICROPHONE` + `FOREGROUND_SERVICE_MEDIA_PROJECTION`
+  (the armed VoIP service types); the recording service now declares
+  `specialUse|microphone|mediaProjection` and picks per session.
+- Version bumped to 0.3.7 (versionCode 15).
+
+### Fixed
+- **The update checker's "Couldn't reach GitHub" — root cause, not retry.**
+  Both the automatic check (every app open) and the manual one (About →
+  Check for updates) failed on mobile networks: the unauthenticated
+  `api.github.com` REST quota is 60 requests/hour **per IP**, and carrier
+  NAT puts thousands of phones behind one address — exhausted within
+  minutes, every check a 403. The checker is now two-stage: the REST API
+  first (rich payload: notes, date, assets), then a fallback that reads the
+  same release from `github.com/L-Malakar/oneCR/releases/latest` (CDN
+  fronted, no quota), parses the tag from the page, fetches the
+  `expanded_assets` fragment for the APK URL, and finally derives the
+  canonical asset name this project has always published. Notes and date
+  stay empty on the web path rather than being fabricated. The HTTP client
+  also sends an explicit `User-Agent` — some carriers strip the platform
+  default, and GitHub rejects requests without one. The web-path parsers
+  and the whole fallback chain are under canned-response unit tests.
+
+### Tests
+- The suite grew from 179 to **207 green unit tests**: the `PcmMixer2` frame
+  math (saturation, carry, one-path pass-through) and the update-checker web
+  fallback (page/asset parsers, fallback chain, both failure modes).
+
 ## [0.3.6] — 2026-11-28
 
 The capture release. **oneCR records cellular calls again — properly, this
