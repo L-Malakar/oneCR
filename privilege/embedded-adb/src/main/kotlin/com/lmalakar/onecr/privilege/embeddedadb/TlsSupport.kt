@@ -51,15 +51,23 @@ internal object TlsSupport {
      */
     fun connect(identity: AdbIdentity, host: String, port: Int, timeoutMs: Int): SSLSocket {
         val raw = Socket()
-        raw.tcpNoDelay = true
-        raw.connect(InetSocketAddress(host, port), timeoutMs)
-        val ssl = context(identity).socketFactory.createSocket(
-            raw, host, port, true,
-        ) as SSLSocket
-        ssl.enabledProtocols = arrayOf("TLSv1.3")
-        ssl.soTimeout = timeoutMs
-        ssl.startHandshake()
-        return ssl
+        try {
+            raw.tcpNoDelay = true
+            raw.connect(InetSocketAddress(host, port), timeoutMs)
+            val ssl = context(identity).socketFactory.createSocket(
+                raw, host, port, true,
+            ) as SSLSocket
+            ssl.enabledProtocols = arrayOf("TLSv1.3")
+            ssl.soTimeout = timeoutMs
+            ssl.startHandshake()
+            return ssl
+        } catch (t: Throwable) {
+            // A failed TCP connect or handshake used to leak the socket — the
+            // health monitor polls every 30 s, so a device off Wi-Fi stacked
+            // dead sockets until process death (fixed v0.3.9).
+            runCatching { raw.close() }
+            throw t
+        }
     }
 
     private fun context(identity: AdbIdentity): SSLContext {
