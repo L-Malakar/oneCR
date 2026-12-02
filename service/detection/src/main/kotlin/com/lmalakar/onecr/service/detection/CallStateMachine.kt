@@ -26,6 +26,16 @@ class CallStateMachine(private val time: TimeProvider) {
     private var ringingNumber: String? = null
     private var incomingCall: Boolean = false
 
+    /** True while a call is established (OFFHOOK) — survives call-waiting swaps. */
+    private var offHookActive: Boolean = false
+
+    /**
+     * Number of the call that is actually established. Keeps the final
+     * `CallEnded` honest when a waiting caller's RINGING updates [lastNumber]
+     * mid-call (v0.3.9 call-waiting fix).
+     */
+    private var establishedNumber: String? = null
+
     /** Last number seen for the current call attempt (any state). */
     var lastNumber: String? = null
         private set
@@ -57,8 +67,20 @@ class CallStateMachine(private val time: TimeProvider) {
             }
 
             previous == CallState.RINGING && newState == CallState.OFFHOOK -> {
-                events += CallEvent.IncomingCallStarted(ringingNumber ?: lastNumber)
-                offHookSinceMillis = time.nowMillis()
+                if (offHookActive) {
+                    // Call-waiting resume: an outgoing call interrupted by a
+                    // waiting call walks OFFHOOK → RINGING → OFFHOOK. The
+                    // original segment continues — emit nothing and keep the
+                    // original off-hook timestamp so the duration stays true.
+                    ringingNumber = number ?: ringingNumber
+                } else {
+                    val caller = ringingNumber ?: lastNumber
+                    events += CallEvent.IncomingCallStarted(caller)
+                    offHookSinceMillis = time.nowMillis()
+                    incomingCall = true
+                    offHookActive = true
+                    establishedNumber = caller
+                }
             }
 
             previous == CallState.RINGING && newState == CallState.IDLE -> {
@@ -70,6 +92,8 @@ class CallStateMachine(private val time: TimeProvider) {
                 incomingCall = false
                 events += CallEvent.OutgoingCallStarted(lastNumber)
                 offHookSinceMillis = time.nowMillis()
+                offHookActive = true
+                establishedNumber = lastNumber
             }
 
             previous == CallState.OFFHOOK && newState == CallState.IDLE -> {
@@ -78,7 +102,7 @@ class CallStateMachine(private val time: TimeProvider) {
                 events += CallEvent.CallEnded(
                     durationMillis = duration,
                     direction = direction,
-                    phone = lastNumber,
+                    phone = establishedNumber ?: lastNumber,
                     contactName = null,
                 )
                 reset()
@@ -87,7 +111,12 @@ class CallStateMachine(private val time: TimeProvider) {
             // Irregular jumps (e.g. OFFHOOK → RINGING on some OEM call-waiting paths,
             // or RINGING → IDLE handled above): resync without inventing events.
             else -> {
-                if (newState == CallState.OFFHOOK) offHookSinceMillis = time.nowMillis()
+                if (newState == CallState.OFFHOOK) {
+                    offHookSinceMillis = time.nowMillis()
+                    offHookActive = true
+                    // A direct jump into OFFHOOK with no established call starts one.
+                    establishedNumber = establishedNumber ?: lastNumber
+                }
                 if (newState == CallState.RINGING) ringingNumber = lastNumber
             }
         }
@@ -101,5 +130,7 @@ class CallStateMachine(private val time: TimeProvider) {
         ringingNumber = null
         lastNumber = null
         incomingCall = false
+        offHookActive = false
+        establishedNumber = null
     }
 }
