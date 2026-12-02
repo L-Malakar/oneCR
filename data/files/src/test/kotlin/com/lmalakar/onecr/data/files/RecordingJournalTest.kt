@@ -132,4 +132,41 @@ class RecordingJournalTest {
     fun `load of an unknown take is null, not a crash`() {
         assertNull(journal.load("nope"))
     }
+
+    @Test
+    fun `finalize accepts the engine's root-relative raw path (v0-3-9 regression)`() {
+        // The RecordingEngine passes "<id>/raw/call.wav" — RELATIVE TO THE
+        // JOURNAL ROOT. v0.3.8 and earlier resolved the StorageLayout's
+        // filesDir-relative form against the root again
+        // (recordings/<id>/raw/call.wav), so every finalize failed and every
+        // take was swept to orphaned.
+        journal.start(started("eng"))
+        val raw = File(root, "eng/raw/call.wav")
+        raw.parentFile!!.mkdirs()
+        raw.writeBytes(ByteArray(2_048))
+        val done = journal.finalize(
+            "eng",
+            endedAt = now + 30_000,
+            finalPath = "eng/raw/call.wav",
+            finalBytes = 2_048,
+        )
+        assertNotNull(done)
+        assertEquals(RecordingJournal.STATE_FINALIZED, done!!.state)
+        assertEquals("eng/raw/call.wav", done.finalPath)
+    }
+
+    @Test
+    fun `journal-missing orphans are persisted and not re-reported (v0-3-9 regression)`() {
+        File(root, "ghost/raw").mkdirs()
+        File(root, "ghost/raw/playback.wav").writeBytes(ByteArray(32))
+
+        val first = journal.sweepOrphans()
+        assertEquals(1, first.orphanedCount)
+        assertEquals(RecordingJournal.REASON_JOURNAL_MISSING, first.orphaned.single().second)
+
+        // The sweep wrote a journal for the synthetic orphan: a second sweep
+        // must see it as already-orphaned and stay silent.
+        assertEquals(RecordingJournal.STATE_ORPHANED, journal.load("ghost")!!.state)
+        assertEquals(0, journal.sweepOrphans().orphanedCount)
+    }
 }
