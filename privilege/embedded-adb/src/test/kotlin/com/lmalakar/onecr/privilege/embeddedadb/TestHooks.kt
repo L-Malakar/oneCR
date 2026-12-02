@@ -233,22 +233,22 @@ internal object TestHooks {
     private val MAX_PAYLOAD = 256 * 1024
 
     private fun cmdInt(s: String): Int =
-        ((s[0].code and 0xFF) shl 24) or ((s[1].code and 0xFF) shl 16) or
-            ((s[2].code and 0xFF) shl 8) or (s[3].code and 0xFF)
+        (s[0].code and 0xFF) or ((s[1].code and 0xFF) shl 8) or
+            ((s[2].code and 0xFF) shl 16) or ((s[3].code and 0xFF) shl 24)
 
     private data class AdbPacket(val cmd: Int, val arg0: Int, val arg1: Int, val payload: ByteArray)
 
     private fun readAdbPacket(input: DataInputStream): AdbPacket {
         val header = ByteArray(24)
         input.readFully(header)
-        val bb = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
+        val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
         val cmd = bb.int
         val arg0 = bb.int
         val arg1 = bb.int
         val len = bb.int
         val checksum = bb.int
         val magic = bb.int
-        check(checksum == magic.inv()) { "checksum" }
+        check(magic == cmd.inv()) { "magic" }
         val payload = ByteArray(len)
         if (len > 0) input.readFully(payload)
         return AdbPacket(cmd, arg0, arg1, payload)
@@ -256,13 +256,13 @@ internal object TestHooks {
 
     private fun writeAdbPacket(out: OutputStream, cmd: Int, arg0: Int, arg1: Int, payload: ByteArray) {
         val checksum = payload.sumOf { (it.toInt() and 0xFF).toLong() }.toInt()
-        val buf = ByteBuffer.allocate(24 + payload.size).order(ByteOrder.BIG_ENDIAN)
+        val buf = ByteBuffer.allocate(24 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
         buf.putInt(cmd)
         buf.putInt(arg0)
         buf.putInt(arg1)
         buf.putInt(payload.size)
         buf.putInt(checksum)
-        buf.putInt(checksum.inv())
+        buf.putInt(cmd.inv()) // magic = command ^ 0xffffffff, per AOSP transport.cpp
         buf.put(payload)
         out.write(buf.array())
         out.flush()
