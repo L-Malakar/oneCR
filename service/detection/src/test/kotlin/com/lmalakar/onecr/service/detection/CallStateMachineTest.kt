@@ -109,4 +109,36 @@ class CallStateMachineTest {
         // Resync path: no invented events.
         assertEquals(0, events.size)
     }
+
+    @Test
+    fun `call waiting swap does not re-emit incoming started (v0-3-9)`() {
+        // Outgoing call active…
+        machine.onCallStateChanged(CallState.OFFHOOK, "+911111111111")
+        // …interrupted by a waiting call (OFFHOOK → RINGING → OFFHOOK swap):
+        machine.onCallStateChanged(CallState.RINGING, "+912222222222")
+        val swapBack = machine.onCallStateChanged(CallState.OFFHOOK, null)
+        assertEquals(0, swapBack.size) // no bogus "Incoming call answered"
+
+        // The swap repeats while the user toggles between the two calls:
+        machine.onCallStateChanged(CallState.RINGING, null)
+        assertEquals(0, machine.onCallStateChanged(CallState.OFFHOOK, null).size)
+
+        // Hanging up ends the ORIGINAL outgoing call, with the full duration.
+        time.now += 120_000
+        val ended = machine.onCallStateChanged(CallState.IDLE, null)
+        val end = ended.single() as CallEvent.CallEnded
+        assertEquals(CallDirection.OUTGOING, end.direction)
+        assertEquals("+911111111111", end.phone)
+        assertEquals(120_000L, end.durationMillis)
+    }
+
+    @Test
+    fun `a fresh incoming call after an ended call still emits started (v0-3-9)`() {
+        machine.onCallStateChanged(CallState.OFFHOOK, null) // outgoing
+        machine.onCallStateChanged(CallState.IDLE, null)    // ended → full reset
+
+        machine.onCallStateChanged(CallState.RINGING, "+918888888888")
+        val started = machine.onCallStateChanged(CallState.OFFHOOK, null)
+        assertEquals("+918888888888", (started.single() as CallEvent.IncomingCallStarted).callerNumber)
+    }
 }
