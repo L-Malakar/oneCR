@@ -16,6 +16,7 @@ import com.lmalakar.onecr.data.files.AppSettingsStore
 import com.lmalakar.onecr.data.files.EventLogEntry
 import com.lmalakar.onecr.data.files.EventLogStore
 import com.lmalakar.onecr.data.files.RecordingJournal
+import com.lmalakar.onecr.data.files.StorageLayout
 import com.lmalakar.onecr.notify.NotificationCenter
 import com.lmalakar.onecr.notify.PermissionReader
 import com.lmalakar.onecr.privilege.api.BootCountStore
@@ -76,7 +77,7 @@ class AppContainer(appContext: Context) {
     /** App-lifetime scope for monitors and long-lived collectors. */
     val appScope = CoroutineScope(SupervisorJob() + dispatchers.default)
 
-    val eventLog = EventLogStore(File(appContext.filesDir, "logs"))
+    val eventLog = EventLogStore(File(appContext.filesDir, StorageLayout.LOGS_ROOT))
 
     // ---- Privilege bridges ----
     // v0.2.0: Shizuku. v0.3.0 (M2.5): embedded ADB joins; the stored mode picks
@@ -131,7 +132,10 @@ class AppContainer(appContext: Context) {
      * that can never complete. Nothing here records audio yet — the journal
      * and the WAV writer are the tested foundations the engine will use.
      */
-    val recordingJournal = RecordingJournal(File(appContext.filesDir, "recordings"))
+    val recordingJournal = RecordingJournal(
+        File(appContext.filesDir, StorageLayout.RECORDINGS_ROOT),
+        onWriteError = { logger.w("RecordingJournal", "journal write failed: ${it.message}") },
+    )
 
     // ---- Recorder (M3, v0.3.6) ----
     // The provider lambda is live: switching the privilege mode mid-session is
@@ -144,8 +148,8 @@ class AppContainer(appContext: Context) {
         eventLog = eventLog,
         journal = recordingJournal,
         provider = { privilegeProvider },
-        autoRecordEnabled = { settings.autoRecordEnabled },
-        voipCaptureEnabled = { settings.voipCaptureEnabled },
+        autoRecordEnabled = { autoRecordEnabled.value },
+        voipCaptureEnabled = { voipCaptureEnabled.value },
         scope = appScope,
     )
 
@@ -189,6 +193,29 @@ class AppContainer(appContext: Context) {
         animationsEnabled.value = enabled
     }
 
+    // ---- Capture switches (v0.3.9) ----
+    // Compose-observable mirrors of the two M3 capture settings, same pattern
+    // as themeMode/animationsEnabled: a plain prefs write recomposes nothing,
+    // so the Capture card's switches never moved until something else did.
+
+    /** Compose-observable mirror of [AppSettingsStore.autoRecordEnabled]; ON by default. */
+    val autoRecordEnabled = mutableStateOf(settings.autoRecordEnabled)
+
+    /** Persist + recompose the auto-record switch (the engine reads the mirror live). */
+    fun setAutoRecordEnabled(enabled: Boolean) {
+        settings.autoRecordEnabled = enabled
+        autoRecordEnabled.value = enabled
+    }
+
+    /** Compose-observable mirror of [AppSettingsStore.voipCaptureEnabled]; ON by default. */
+    val voipCaptureEnabled = mutableStateOf(settings.voipCaptureEnabled)
+
+    /** Persist + recompose the VoIP capture switch (the engine reads the mirror live). */
+    fun setVoipCaptureEnabled(enabled: Boolean) {
+        settings.voipCaptureEnabled = enabled
+        voipCaptureEnabled.value = enabled
+    }
+
     // ---- Notification center (v0.2.2) ----
 
     /** Live permission snapshot; republished on resume and after every grant action. */
@@ -226,16 +253,20 @@ class AppContainer(appContext: Context) {
      * Selects the active privilege bridge and restarts health monitoring.
      * Persists the choice so the next launch comes up in the same mode, and
      * rebuilds the notification center on the new monitor's health flow.
+     * The old center's eager collector is disposed — it used to keep running
+     * (and re-running the feed build) forever after the swap (v0.3.9).
      */
     fun setPrivilegeMode(modeName: String) {
         val next = providerFor(modeName)
         settings.privilegeMode = modeName
         if (next === privilegeProvider) return
         privilegeMonitor.stop()
+        val previousCenter = notificationCenter
         privilegeProvider = next
         privilegeMonitor = buildMonitor(next)
         privilegeMonitor.start()
         notificationCenter = buildNotificationCenter(privilegeMonitor)
+        previousCenter.dispose()
         notificationCenter.refresh()
     }
 
