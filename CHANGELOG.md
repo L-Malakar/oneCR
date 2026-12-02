@@ -4,6 +4,49 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.8] — 2026-12-02
+
+The updater-honesty release. No new capture surface — instead, the check
+that v0.3.7 made *survivable* is made *unfailable* and *truthful*: four
+GitHub sources stand behind every check, and a failure now says what
+actually happened instead of one blanket "Couldn't reach GitHub".
+
+### Fixed
+- **The update check can no longer fail while a release exists.** v0.3.7's
+  chain had two single points of failure left. First, `/releases/latest` —
+  the API endpoint the whole chain opened with — answers **404** whenever
+  the newest release is a draft or a *prerelease*, and also serves stale
+  404s for minutes right after a release is published (observed on
+  `L-Malakar/oneCR` the day 0.3.7 shipped: the web page already redirected
+  to tag `0.3.7` while the API still 404'd). Second, a spent quota (403)
+  or blocked `api.github.com` still left everything riding on one CDN page.
+  The checker is now a four-source chain: REST `releases/latest` (rich
+  payload) → REST **`releases` list** (new — ordered newest-first, immune
+  to the 404 blind spots, same quota cost) → the CDN `releases/latest`
+  page → the plain CDN `/releases` page (new — its tag links survive even
+  a quirky or tagless latest page). Any one of the four carrying the
+  release is enough.
+- **Failure reasons stopped lying.** A reachable GitHub with nothing
+  installable (repo without published releases, a tagless "no releases"
+  page) used to render as "Couldn't reach GitHub — tap to retry", sending
+  the user debugging a network that was fine. `UpdateCheck.Failed` now
+  carries a reason — `network` vs. `no-release` — and the About row
+  renders them differently: "GitHub holds no published oneCR release" is
+  advice, not an error report.
+- **Tighter check timeouts** (connect 10 s → 8 s, read 15 s → 12 s): the
+  chain is longer now, so each hop fails faster; a full worst-case check
+  still completes well inside the spinner's patience.
+- The `Accept: application/vnd.github+json` header is now sent only to
+  `api.github.com` — the CDN pages negotiate plain HTML.
+
+### Tests
+- The suite grew by five methods — **217 green unit-test runs** (debug and
+  release variants both execute the JVM suite): the releases-list parser
+  (skips an asset-less prerelease, extracts the newest installable
+  release), the list-endpoint rescue of a 404ing `/releases/latest`, the
+  two distinct failure reasons, and the `/releases`-page rescue of a
+  tagless latest page.
+
 ## [0.3.7] — 2026-12-02
 
 The VoIP capture release. **oneCR now records internet calls too** — the
