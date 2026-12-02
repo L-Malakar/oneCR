@@ -17,8 +17,9 @@ interface IShellService {
 
     // M3 (v0.3.6): spawn the shell capture process with the given CaptureProtocol
     // command. Returns the read end of a pipe carrying RAW PCM (process stdout);
-    // [control] is the write end of the app→process control pipe (process stdin):
-    // write "stop\n" and close to end a session cleanly. The service pumps the
-    // bytes between process streams and these pipes on its own threads.
+    // [control] is the READ end of the app→process control pipe (process stdin):
+    // the app writes "stop\n" into its own write-end copy and closes it to end a
+    // session cleanly. The service pumps the bytes between process streams and
+    // these pipes on its own threads.
     ParcelFileDescriptor openCaptureStream(in String spec, in ParcelFileDescriptor control) = 3;
 }
