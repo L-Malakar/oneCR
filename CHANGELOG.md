@@ -4,6 +4,162 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.9] — 2026-12-02
+
+The full-code-audit release. Every module was re-reviewed end to end, which
+surfaced one bug that made the flagship M3 feature silently useless, several
+wire protocol breakers the embedded-ADB mocks could never catch, and a long
+tail of leaks, races and stuck switches. M3 itself is now complete: the
+capture diagnostics card gained the last missing piece — a live input-level
+meter.
+
+### Fixed — capture (M3)
+
+- **No recording ever finalized.** The engine handed the journal a
+  `recordings/<id>/raw/call.wav` path, but the journal resolves paths against
+  its own root, which is *already* `filesDir/recordings` — the doubled prefix
+  failed every existence check, so `finalize()` always threw, every take stayed
+  `started`, and the startup sweep marked them all `stale-started`-orphaned 24 h
+  later. The engine now passes the root-relative path, and regression tests pin
+  the contract both ways. This is the bug that would have starved the M4
+  library before it was even built.
+- **The capture slot was racy.** `start()` checked `session == null` on the
+  caller thread and assigned it only after the (suspending) privileged stream
+  opened — a manual double-tap racing an auto capture could create two
+  overlapping sessions, the second overwriting the first. The slot is now
+  claimed atomically under a lock before the journal is written, and a failed
+  start releases it.
+- **A failed start leaked the capture process.** Any throw between opening the
+  privileged stream and the session claim left `AdbStreamClient` unclosed — the
+  remote `app_process` kept recording into an unread socket for up to 2 h.
+  Opened sources are now tracked and closed on the failure path.
+- **Stop no longer hangs on a wedged capture.** If the privileged process
+  never delivers EOF (HAL death), the session now force-closes after a 5 s
+  grace instead of surviving to its own 2 h max-duration guard.
+- **The VoIP mixer no longer discards the surviving path.** When one capture
+  path died mid-call (projection revoked, mic silenced by Android's
+  concurrent-capture policy), the mix took `min()` of the carries forever —
+  output froze at zero, the live side's frames piled into the 256 KiB cap and
+  were then dropped oldest-first, and the tail was discarded. `PcmMixer2`
+  gained `closeA()`/`closeB()`: a dead path's buffered tail drains mixed into
+  the live stream, then the survivor passes through. Live paths still wait for
+  each other as before (new regression tests pin both behaviors).
+- **VoIP reader threads can no longer strand.** The capture queues use
+  bounded `offer` with a bail-out instead of a blocking `put`, so a dead
+  consumer (engine pump IOException) releases the readers and their
+  AudioRecords; `close()` unblocks the mixer before joining the workers.
+- **The WAV header says the truth about the rate.** `CaptureMain` echoed the
+  *requested* sample rate as `RATE|…`; it now reports `AudioRecord.sampleRate`
+  — what the HAL actually granted.
+- **The RIFF header refuses to wrap past 4 GiB.** The 32-bit size fields
+  silently took sizes modulo 2³²; `finalize()` now fails loudly instead of
+  writing a header every player would misread.
+
+### Fixed — detection (M2/M3)
+
+- **Cellular detection was dead on Android 8–10.** The API-31
+  `TelephonyCallback` was an eager field of `CellularCallDetector`; building
+  the anonymous subclass loads its superclass, which only exists on Android
+  12+, so construction threw `NoClassDefFoundError` on the entire API 26–30
+  range (swallowed by the engine's `runCatching` — silent feature loss). The
+  callback is now created only inside the SDK 31+ branch, and the
+  `PhoneStateListener` fallback is finally reachable.
+- **Call waiting no longer lies about direction.** An outgoing call
+  interrupted by a waiting call (OFFHOOK → RINGING → OFFHOOK) re-emitted
+  `IncomingCallStarted`, flipped the live call to INCOMING and made the final
+  `CallEnded` disagree with the log. The state machine tracks the established
+  call and treats a swap-back as a resume — no invented events, original
+  duration kept.
+- **Late detector callbacks can no longer resurrect a stopped engine.** The
+  VoIP audio watcher fired on the main thread straight into `VoipHeuristic`
+  (which the ticker also touches — a real data race), and callbacks queued
+  behind `stop()` could re-arm the state machines after the reset. All
+  detection callbacks now run on the confined lane and check a `started`
+  guard; the reset itself runs on the lane.
+
+### Fixed — embedded ADB protocol (M2.5)
+
+Verified against the AOSP sources (`adb.h`, `types.h`, `transport.cpp`,
+`adb_mdns.h`, `pairing_connection.cpp`, BoringSSL `spake25519.cc`) — the
+self-consistent mock had been masking all of these:
+
+- **The wire codec wrote BIG_ENDIAN; adbd is little-endian.** adbd `memcpy`s
+  its native-endian `amessage`; the swapped payload length alone made every
+  real OPEN unreadable, and the command constants were the byte-reversals of
+  adb's (`A_CNXN = 0x4e584e43`). The codec now writes little-endian with
+  AOSP-style command constants.
+- **The magic word was wrong.** oneCR sent `checksum ^ 0xffffffff`; adb's
+  `check_header` demands `command ^ 0xffffffff` and drops the connection
+  otherwise.
+- **The payload checksum check rejected real packets.** Since protocol
+  version 0x01000001 adbd sends `data_check = 0`; the strict verification now
+  applies only to a declared checksum. Peer-announced payload limits are
+  clamped to adb's own 1 MiB cap.
+- **mDNS discovery could never find anything.** The service types lacked the
+  leading underscore DNS-SD requires — adb advertises
+  `_adb-tls-pairing._tcp.` / `_adb-tls-connect._tcp.`. Concurrent NSD
+  resolves are also serialized now (NsdManager resolves one at a time on
+  API 30–32).
+- Verified-correct, deliberately unchanged: the SPAKE2 implementation matches
+  BoringSSL's `spake25519` exactly (M/N points, ×8 private scalar, password
+  scalar hack, SHA-512 transcript with the 64-byte password hash), the
+  pairing packet header matches `pairing_connection.cpp` (`[u8][u8][u32 BE]`),
+  the HKDF info and the TLS exporter label match `aes_128_gcm.cpp` and
+  `tls_connection.cpp` byte for byte.
+- **Socket and FD leaks on the failure paths.** `TlsSupport.connect` (leaked
+  the raw socket on every failed connect/handshake — the health monitor
+  polls every 30 s), `AdbClient.connect` (leaked the TLS session on any
+  handshake failure), `AdbStreamClient` construction (leaked its dedicated
+  session when the shell open failed), and the Shizuku control-pipe read end
+  (one FD per capture session) all close what they own now. Concurrent
+  provider `connect()` attempts are serialized by a mutex instead of racing
+  to duplicate sessions.
+
+### Fixed — app and data plumbing
+
+- **The capture switches moved nothing.** "Auto-record calls" and "VoIP call
+  capture" were plain `SharedPreferences` getters wired into controlled
+  `Switch` composables — tapping wrote the pref but recomposed nothing, so
+  the knob stayed put until an unrelated update. Both settings now have
+  Compose-observable mirrors (the same pattern the theme and animations
+  switches already used), and the recording engine reads the mirrors live.
+- **Same-millisecond log entries crashed the notification center.**
+  `LazyColumn` keys derived from timestamps alone collided on burst failures
+  (Android clock granularity is 10–15 ms) and threw
+  `IllegalArgumentException` on open. Error and activity ids are index-tagged.
+- **The update page came back after Cancel on recreation.** The notification
+  that starts a dead activity becomes the launch intent; a fresh instance's
+  intent dedup was 0, so rotation re-opened a cancelled page. Recreation no
+  longer replays intents.
+- **Updater state-machine hardening.** The download state is claimed
+  synchronously (a fast double-tap could run two downloads into one file and
+  hand a corrupt APK to the installer), an explicit Cancel also cancels the
+  pending download-after-grant intent, concurrent checks are guarded by an
+  in-flight flag (rotation no longer doubles the API quota spend), and
+  `CancellationException` is rethrown instead of being mistaken for a network
+  failure.
+- **Event-log writes are serialized.** `append`/trim ran unsynchronized
+  across the detection lane, recorder threads and the sweep — a concurrent
+  trim could eat entries appended in between.
+- **The orphan sweep stops re-reporting.** Directories with audio but no
+  journal were reported on every launch forever; the sweep now persists the
+  synthetic orphan. Journal write failures surface through a hook, and a
+  failed rename no longer leaves `.tmp` debris.
+- **The old notification center is disposed on a privilege-mode switch** —
+  previously every swap leaked its eager collector and health subscription
+  for the life of the process.
+- Shared filesystem roots are built from `StorageLayout` constants instead of
+  string literals (the desync class of bug the finalize-path fix came from).
+
+### Added
+
+- **Live input level in the capture diagnostics card** — the last unchecked
+  M3 roadmap item. While a session records, the engine's pump loop computes
+  the RMS of the stream (~10 updates/s) and the Settings → Capture card
+  renders it as a meter with a percentage, plus a hint when the meter sits
+  flat. Working sources, rates and VoIP arm state were already there; M3's
+  diagnostics surface is now complete.
+
 ## [0.3.8] — 2026-12-02
 
 The updater-honesty release. No new capture surface — instead, the check
