@@ -82,6 +82,7 @@ import com.lmalakar.onecr.ui.notifications.NotificationCenterScreen
 import com.lmalakar.onecr.ui.update.UpdateScreen
 import com.lmalakar.onecr.feature.settings.UpdateCheckUi
 import com.lmalakar.onecr.update.ManualCheck
+import com.lmalakar.onecr.update.UpdateCheck
 
 /** Model imports kept off the hot path; icons come from material-icons-core. */
 private enum class TopLevelTab(val label: String, val icon: ImageVector) {
@@ -507,7 +508,12 @@ fun OneCRApp(container: AppContainer) {
             updateCheck = when (val mc = updateManualCheck) {
                 ManualCheck.Checking -> UpdateCheckUi(checking = true)
                 ManualCheck.UpToDate -> UpdateCheckUi(upToDate = true)
-                is ManualCheck.Failed -> UpdateCheckUi(failed = true)
+                // v0.3.8: the checker now says WHY it failed — a reachable
+                // GitHub with no published release is advice, not an error.
+                is ManualCheck.Failed -> UpdateCheckUi(
+                    failed = mc.reason != UpdateCheck.REASON_NO_RELEASE,
+                    noRelease = mc.reason == UpdateCheck.REASON_NO_RELEASE,
+                )
                 ManualCheck.Idle -> UpdateCheckUi()
             },
             onCheckForUpdates = { container.updateCoordinator.checkNow() },
