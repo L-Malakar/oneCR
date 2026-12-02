@@ -197,7 +197,7 @@ fun NotificationCenterScreen(
                 if (model.logs.isNotEmpty()) {
                     item(key = "header-logs") { SectionHeader("Recent activity") }
                     model.logs.forEach { entry ->
-                        item(key = entry.id + entry.timestampMillis) {
+                        item(key = entry.id) {
                             LogRow(entry)
                         }
                     }
