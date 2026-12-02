@@ -141,10 +141,15 @@ class DetectionEngine(
         notificationCollector?.cancel(); notificationCollector = null
         cellularDetector?.stop(); cellularDetector = null
         audioWatcher?.stop(); audioWatcher = null
-        cellular.reset()
-        voip.reset()
-        _callState.value = LiveCallState.Idle
-        log(EventLogEntry.KIND_SERVICE, "Detection stopped")
+        // Reset on the confined lane: already-queued detector callbacks check
+        // [started] and bail, and the reset itself can no longer interleave
+        // with an in-flight state update (v0.3.9).
+        scope.launch {
+            cellular.reset()
+            voip.reset()
+            _callState.value = LiveCallState.Idle
+            log(EventLogEntry.KIND_SERVICE, "Detection stopped")
+        }
     }
 
     val isRunning: Boolean get() = started
@@ -172,6 +177,8 @@ class DetectionEngine(
     }
 
     private fun onCellularState(state: CallState, number: String?) {
+        // Detection was stopped after this callback was queued — drop it.
+        if (!started) return
         if (state == CallState.RINGING) {
             _callState.value = LiveCallState.CellularRinging(number ?: cellular.lastNumber)
         }
@@ -240,8 +247,15 @@ class DetectionEngine(
     // ------------------------------------------------------------------
 
     private fun startVoipAudio(): Boolean {
+        // The AudioPlaybackCallback fires on the main thread; route through the
+        // confined lane so VoipHeuristic's fields are never touched from two
+        // threads at once (the ticker runs here too).
         val watcher = VoipAudioWatcher(appContext) { active ->
-            voip.onVoicePlaybackActive(active)
+            scope.launch {
+                if (!started) return@launch
+                voip.onVoicePlaybackActive(active)
+                handleVoipDecision(voip.evaluate())
+            }
         }
         val ok = watcher.start()
         audioWatcher = watcher
@@ -263,6 +277,8 @@ class DetectionEngine(
     }
 
     private fun handleVoipDecision(decision: VoipDecision?) {
+        // A decision computed before stop() may land after it — drop it.
+        if (!started) return
         when (decision) {
             is VoipDecision.Started -> {
                 val label = appLabel(decision.packageName)
