@@ -1,6 +1,7 @@
 package com.lmalakar.onecr.update
 
 import com.lmalakar.onecr.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -52,7 +53,11 @@ class UpdateChecker(
     suspend fun check(currentVersion: String): UpdateCheck = withContext(Dispatchers.IO) {
         var sawAnswer = false
         val tracked: suspend (String) -> String? = { url ->
-            runCatching { fetch(url) }.getOrNull()
+            // Cancellation is not a network answer — rethrow so a cancelled
+            // scope stops marching through the four sources (v0.3.9).
+            runCatching { fetch(url) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
                 ?.also { sawAnswer = true }
         }
 
@@ -117,5 +122,5 @@ internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO)
         } finally {
             conn.disconnect()
         }
-    }.getOrNull()
+    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
 }
