@@ -11,6 +11,8 @@ import com.lmalakar.onecr.data.files.AppSettingsStore
 import com.lmalakar.onecr.data.files.EventLogEntry
 import com.lmalakar.onecr.privilege.api.PrivilegeHealth
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -84,6 +86,9 @@ class NotificationCenter(
         nowMillis = nowMillis(),
     )
 
+    /** Own child scope so the eager collector can be cancelled on dispose(). */
+    private val centerScope = CoroutineScope(scope.coroutineContext + Job())
+
     val model: StateFlow<NotificationModel> =
         combine(permissions, health, events, running, rebuildTick) { perms, healthValue, eventList, isRunning, _ ->
             NotificationItems.build(
@@ -96,7 +101,16 @@ class NotificationCenter(
                 lastSeenMillis = settings.notificationLastSeen,
                 nowMillis = nowMillis(),
             )
-        }.stateIn(scope, SharingStarted.Eagerly, initialValue)
+        }.stateIn(centerScope, SharingStarted.Eagerly, initialValue)
+
+    /**
+     * Stops the eager collector. Called when a privilege-mode switch replaces
+     * this center — without it every swap leaked the previous instance (and
+     * its health-flow subscription) for the lifetime of the process (v0.3.9).
+     */
+    fun dispose() {
+        centerScope.cancel()
+    }
 
     /** Recompute on demand (activity resume, after grant actions). */
     fun refresh() {
