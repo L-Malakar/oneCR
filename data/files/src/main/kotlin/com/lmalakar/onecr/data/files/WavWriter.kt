@@ -59,6 +59,12 @@ class WavWriter private constructor(
      */
     fun finalize() {
         if (finalized) return
+        // The 32-bit RIFF fields silently wrap past 4 GiB — refuse to write a
+        // corrupt header (16 kHz mono reaches this after ~37 h; the shell
+        // capture has its own 2 h cap, so reaching it means the cap failed).
+        check(CHUNK_BASE + dataBytes <= 0xFFFFFFFFL) {
+            "recording exceeds the WAV 4 GiB limit (${dataBytes} data bytes)"
+        }
         // RIFF chunk size (offset 4): everything after this field = 36 + data.
         file.seek(RIFF_SIZE_OFFSET)
         writeInt32Le(CHUNK_BASE + dataBytes)
