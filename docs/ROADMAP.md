@@ -47,14 +47,15 @@ Status legend: [ ] planned, [~] in progress, [x] done.
 - [x] Protocol test coverage: SPAKE2 vs independent reference, HKDF RFC vectors, TLS pairing + shell e2e mocks (v0.3.0)
 - [x] v0.3.1: the v0.2.6 UI/UX layer restored on top of the bridge (the v0.3.0 build had shipped an older UI base); versionCode regression fixed
 - [x] v0.3.4: in-app updater (GitHub `releases/latest` check → update page above everything → Cancel/Update notification actions → APK download → automatic installer hand-off); About promoted to a standalone page behind the ⓘ top-bar icon; minimal-copy UI restyle; CI hardened (mirror gated off on runners, wrapper validation, job timeouts)
+- [x] v0.3.7: updater reliability — the "Couldn't reach GitHub" fix. The unauthenticated `api.github.com` quota (60/h per IP) is exhausted within minutes on carrier-grade NAT; the check now falls back to the CDN-fronted `releases/latest` page + `expanded_assets` fragment, with the canonical asset name as the last resort and an explicit User-Agent on every request
 
 ## M3 — Audio capture engine
 - [x] Shell capture dex (`probe`/`start`/`stop`, PCM over pipe FD) — **landed in v0.3.6** (`CaptureMain` spawned via `app_process` as UID 2000; dedicated `shell,v2:` TLS session on embedded ADB, binder pipes on Shizuku)
 - [x] Capability probe + source fallback chain (VOICE_CALL → downlink+uplink dual → mic) — **landed in v0.3.6** (probe walks source × rate, detects the silence quirk, picks the chain; Settings card + journal integration)
-- [ ] VoIP dual-path capture (MediaProjection playback capture + mic) + mixer — next M3 step
+- [x] VoIP dual-path capture (MediaProjection playback capture + mic) + mixer — **landed in v0.3.7**: an armed, per-session-consented MediaProjection (`Settings → Capture → Arm VoIP capture`) records internet calls as playback capture + the app mic, mixed by the saturating `PcmMixer2` into one mono WAV with the raw per-path WAVs (`playback.wav` / `mic.wav`) kept beside it; honest limits documented — playback capture never sees `USAGE_VOICE_COMMUNICATION` (the VoIP app's own voice stream), so the far end arrives acoustically via the mic, and concurrent-capture policy may silence the mic path on some devices (the mix degrades to whichever path delivers)
 - [x] WAV writer, recording journal, orphan sweep — foundations landed in v0.3.4 (`WavWriter` + `RecordingJournal`, 14 unit tests); **wired into the capture engine in v0.3.6**
-- [~] Foreground service (microphone + mediaProjection types) with notification controls — specialUse notification service with timer + Stop shipped in v0.3.6; the microphone/mediaProjection types join with the in-app VoIP mix
-- [~] Capture diagnostics screen (working sources, sample rates, live levels) — the Settings Capture card shows the probe chain + rates since v0.3.6; live levels still to come
+- [x] Foreground service (microphone + mediaProjection types) with notification controls — specialUse notification service with timer + Stop shipped in v0.3.6; **the microphone/mediaProjection types joined in v0.3.7** (the armed VoIP session must run as a typed foreground service before the projection is claimed — an Android 14 requirement; `startForeground` picks the type per session kind)
+- [~] Capture diagnostics screen (working sources, sample rates, live levels) — the Settings Capture card shows the probe chain + rates since v0.3.6 and the VoIP arm/disarm state since v0.3.7; live levels still to come
 - Exit criteria: clean two-sided recordings for cellular and at least one VoIP app; 30-min soak test with flat memory and no ANRs (owner device testing)
 
 ## M4 — Library, storage, search, export
