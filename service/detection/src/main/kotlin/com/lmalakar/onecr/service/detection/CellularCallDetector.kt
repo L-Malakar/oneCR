@@ -27,12 +27,19 @@ class CellularCallDetector(
     @Volatile
     private var registered = false
 
-    // API 31+ callback.
-    private val telephonyCallback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
-        override fun onCallStateChanged(state: Int) {
-            dispatch(state, number = null)
+    // API 31+ callback. Created lazily INSIDE the SDK_INT >= 31 branch: the
+    // anonymous class extends TelephonyCallback, a class that only exists on
+    // API 31+, and an eager field would throw NoClassDefFoundError during
+    // construction on Android 8–10 — silently killing cellular detection on
+    // the API range the install floor claims to support (fixed v0.3.9).
+    private var telephonyCallback: TelephonyCallback? = null
+
+    private fun newTelephonyCallback(): TelephonyCallback =
+        object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+            override fun onCallStateChanged(state: Int) {
+                dispatch(state, number = null)
+            }
         }
-    }
 
     // API 26–30 callback (number only usable when READ_CALL_LOG is also granted).
     @Suppress("DEPRECATION")
@@ -48,7 +55,9 @@ class CellularCallDetector(
             val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
             telephonyManager = tm ?: return false
             if (Build.VERSION.SDK_INT >= 31) {
-                tm.registerTelephonyCallback(executor, telephonyCallback)
+                val callback = newTelephonyCallback()
+                telephonyCallback = callback
+                tm.registerTelephonyCallback(executor, callback)
             } else {
                 tm.listen(phoneStateListener, PhoneStateListener.LISTEN_CALL_STATE)
             }
@@ -64,11 +73,12 @@ class CellularCallDetector(
         val tm = telephonyManager ?: return
         runCatching {
             if (Build.VERSION.SDK_INT >= 31) {
-                tm.unregisterTelephonyCallback(telephonyCallback)
+                telephonyCallback?.let { tm.unregisterTelephonyCallback(it) }
             } else {
                 tm.listen(phoneStateListener, PhoneStateListener.LISTEN_NONE)
             }
         }
+        telephonyCallback = null
         registered = false
     }
 
