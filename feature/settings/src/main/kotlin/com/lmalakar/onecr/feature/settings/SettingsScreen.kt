@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -150,6 +151,7 @@ fun SettingsScreen(
     selectedPrivilegeMode: String,
     onSelectPrivilegeMode: (String) -> Unit,
     recorderState: StateFlow<RecordingEngine.UiState>,
+    liveLevel: StateFlow<Float>,
     autoRecordEnabled: Boolean,
     onAutoRecordChange: (Boolean) -> Unit,
     onRunCaptureProbe: suspend () -> CaptureCapability,
@@ -213,6 +215,7 @@ fun SettingsScreen(
                 selectedPrivilegeMode = selectedPrivilegeMode,
                 onSelectPrivilegeMode = onSelectPrivilegeMode,
                 recorderState = recorderState,
+                liveLevel = liveLevel,
                 autoRecordEnabled = autoRecordEnabled,
                 onAutoRecordChange = onAutoRecordChange,
                 onRunCaptureProbe = onRunCaptureProbe,
@@ -265,6 +268,7 @@ private fun RootSettings(
     selectedPrivilegeMode: String,
     onSelectPrivilegeMode: (String) -> Unit,
     recorderState: StateFlow<RecordingEngine.UiState>,
+    liveLevel: StateFlow<Float>,
     autoRecordEnabled: Boolean,
     onAutoRecordChange: (Boolean) -> Unit,
     onRunCaptureProbe: suspend () -> CaptureCapability,
@@ -476,6 +480,7 @@ private fun RootSettings(
         SectionHeader("Capture")
         CaptureCard(
             recorderState = recorderUiState,
+            liveLevel = liveLevel,
             autoRecordEnabled = autoRecordEnabled,
             onAutoRecordChange = onAutoRecordChange,
             onRunProbe = onRunCaptureProbe,
@@ -543,6 +548,7 @@ private fun RootSettings(
 @Composable
 private fun CaptureCard(
     recorderState: RecordingEngine.UiState,
+    liveLevel: StateFlow<Float>,
     autoRecordEnabled: Boolean,
     onAutoRecordChange: (Boolean) -> Unit,
     onRunProbe: suspend () -> CaptureCapability,
@@ -555,6 +561,12 @@ private fun CaptureCard(
     val probeScope = rememberCoroutineScope()
     var probeResult by remember { mutableStateOf<CaptureCapability?>(null) }
     var probing by remember { mutableStateOf(false) }
+
+    // v0.3.9 — the M3 diagnostics completion: a live input-level meter fed by
+    // the recording engine's pump loop (RMS of the stream, ~10 updates/s).
+    // While recording it proves the capture chain is actually delivering
+    // audio — the "working sources" probe alone cannot show that.
+    val level by liveLevel.collectAsState()
 
     // v0.3.7 arming flow: ask for the microphone first (the second capture
     // path is optional and degrades gracefully when declined), then the
@@ -631,6 +643,44 @@ private fun CaptureCard(
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            // Live input level (v0.3.9): only meaningful while a session runs.
+            if (recorderState is RecordingEngine.UiState.Recording) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Live input level",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "${(level * 100).toInt().coerceIn(0, 100)}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (level > 0.01f) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { level.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                )
+                if (level <= 0.01f) {
+                    Text(
+                        "Meter is flat — the source may be silent on this device. " +
+                            "Run the audio probe below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            }
 
             // Auto-record: start the shell recorder when a cellular call connects.
             Row(
