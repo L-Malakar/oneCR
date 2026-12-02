@@ -7,10 +7,12 @@ oneCR's shell-privilege capture depends on OEM audio routing, so behavior is dev
 - **Installing:** the APK installs on **Android 8.0+ (API 26+)** on any ABI — the release APK is universal (arm64-v8a / armeabi-v7a / x86 / x86_64), so 32-bit Android 8 budget phones install it too. If a phone shows "There was a problem parsing the package", the download is corrupt or truncated — not a version issue.
 - **Detection (v0.2.x):** cellular and VoIP detection work from **Android 8.0**. The code paths fall back by API level automatically (`PhoneStateListener` on 26–30, `TelephonyCallback` on 31+, foreground-service typing on 34+, runtime notification permission only on 33+).
 - **Embedded-ADB bridge (v0.3.0):** needs **Android 11+ (API 30+)** wireless-debugging pairing; the app detects the Android version at runtime and explains what is missing. Shizuku mode works on Android 8+ wherever Shizuku itself runs.
+- **Cellular shell capture (v0.3.6):** follows the privilege bridge — **Android 11+** in embedded-ADB mode (Android 8+ under Shizuku wherever it runs).
+- **VoIP capture (v0.3.7):** needs **Android 10+ (API 29+)** for playback capture, and is armed per session (Settings → Capture → Arm VoIP capture). Two device-dependent behaviors, both handled as degradation, not failure: Android never exposes the VoIP app's own voice stream (`USAGE_VOICE_COMMUNICATION`) to playback capture — the far end reaches the mix acoustically, so speakerphone is the reliable route; and while the VoIP app itself holds a voice-communication capture, some devices silence oneCR's microphone path entirely (concurrent-capture policy).
 
 ## Low-end devices
 
-oneCR is deliberately light: the release build is R8-shrunk to roughly 1 MB, unused AndroidX locale resources are stripped, and the UI ships no heavy effects. Two behaviors adapt to weak hardware:
+oneCR is deliberately light: the release build is R8-shrunk, unused AndroidX locale resources are stripped, and the UI ships no heavy effects (the ~10 MB APK size is the bundled Conscrypt native TLS libraries across four ABIs — the price of on-device pairing without any external app). Two behaviors adapt to weak hardware:
 
 | Signal | Behavior |
 |---|---|
@@ -28,7 +30,7 @@ oneCR is distributed as a signed APK from GitHub Releases — not through the Pl
 - Play Protect flags *any* app installed outside the Play Store that requests sensitive permission groups. oneCR needs `READ_CALL_LOG` and `READ_PHONE_STATE` to detect calls at all — the warning is driven by that permission list plus the "unknown publisher" signal (self-signed key, not Play App Signing), not by anything the app has done. No code change can remove it while call detection is the product.
 - It is a heuristic caution, not a malware verdict: the full source is in this repo, builds are reproducible with `build.bat`, and every release publishes the APK's SHA-256. Verify the file; don't just trust the warning — or us.
 - Shipping on the Play Store would not fix it either — Google Play policy reserves call-recording and Call Log permissions for the device's default dialer, so open-source call recorders (BCR, CallVault, ShizuCallRecorder, oneCR) are sideloaded by nature and all show the same warning.
-- What oneCR already does to stay on the right side of the heuristics: release-key signing (v1 + v2 + v3, no debug keys), one stable keystore across releases from v0.2.0 on, and only the permissions the current milestone actually uses (e.g. no microphone permission until M3 recording ships).
+- What oneCR already does to stay on the right side of the heuristics: release-key signing (v1 + v2 + v3, no debug keys), one stable keystore across releases from v0.2.0 on, and only the permissions the shipped features actually use (the microphone permission joined only when the VoIP mix landed in v0.3.7 — the cellular shell path still records without it).
 
 **To install anyway (once per install):** on the Play Protect dialog tap **More details → Install anyway (unsafe)**. On some OEM builds the button only appears after you expand the details; on Android 15 there may be a short countdown before it unlocks.
 
@@ -48,7 +50,7 @@ oneCR is distributed as a signed APK from GitHub Releases — not through the Pl
 | Bluetooth | Classic BT headsets (incl. AirPods) record fine; LE Audio untested | Report your result |
 | OPPO / OnePlus / Realme | "Disable permission monitoring / system optimization" must be enabled in Developer options | Onboarding step |
 | Aggressive OEMs (MIUI, OxygenOS, One UI, etc.) | Background killers can interrupt the recorder | Exclude oneCR from battery optimization, enable auto-launch |
-| WhatsApp | VoIP capture depends on WhatsApp not opting out of playback capture; a future update could change this | oneCR detects silent far-end and falls back to mic + loudspeaker |
+| WhatsApp | VoIP apps play the remote voice as `USAGE_VOICE_COMMUNICATION`, which Android never exposes to playback capture — the mix's playback path catches only media-style audio around the call | Keep the call on loudspeaker so the mic path hears the far end; the mix degrades to whichever path delivers audio (v0.3.7) |
 
 ## Tested devices
 
