@@ -53,8 +53,18 @@ internal class AdbStreamClient(
     override val grantedSampleRateHz: Int get() = grantedRate
 
     init {
-        handshake()
-        openShellChannel(command)
+        try {
+            handshake()
+            openShellChannel(command)
+        } catch (t: Throwable) {
+            // The socket field is already assigned by the time init runs —
+            // close it before rethrowing, or every failed stream open (stale
+            // port after a reboot, the documented case) leaks one TLS session.
+            runCatching { socket.close() }
+            runCatching { pipedOutput.close() }
+            runCatching { pipedInput.close() }
+            throw t
+        }
         Thread({ readerLoop() }, "onecr-adb-stream").apply {
             isDaemon = true
             start()
@@ -101,7 +111,9 @@ internal class AdbStreamClient(
         )
         val (cmd, arg0, arg1, _) = AdbWire.readPacket(input, maxPayload)
         when (cmd) {
-            AdbWire.CMD_CNXN -> maxPayload = arg1.takeIf { it > 0 } ?: AdbWire.DEFAULT_MAX_PAYLOAD
+            AdbWire.CMD_CNXN -> maxPayload = arg1.takeIf { it > 0 }
+                ?.coerceAtMost(AdbWire.MAX_PAYLOAD_LIMIT)
+                ?: AdbWire.DEFAULT_MAX_PAYLOAD
             AdbWire.CMD_AUTH -> throw IOException("device demands legacy AUTH — pairing key not accepted")
             else -> throw IOException("unexpected packet ${AdbWire.cmdString(cmd)} during CNXN handshake")
         }
