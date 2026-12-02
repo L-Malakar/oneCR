@@ -10,14 +10,14 @@
 
 Your calls never leave your phone. No accounts, no cloud, no telemetry — just a clean recording library with local whisper.cpp transcription and llama.cpp summaries.
 
-<a href="https://github.com/L-Malakar/oneCR/releases/download/0.3.5/oneCR-v0.3.5.apk">
-<img src="https://img.shields.io/badge/Download-oneCR%20v0.3.5%20APK-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download oneCR v0.3.5 APK" />
+<a href="https://github.com/L-Malakar/oneCR/releases/download/0.3.7/oneCR-v0.3.7.apk">
+<img src="https://img.shields.io/badge/Download-oneCR%20v0.3.7%20APK-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download oneCR v0.3.7 APK" />
 </a>
 
 [![Build status](https://github.com/L-Malakar/oneCR/actions/workflows/android.yml/badge.svg)](https://github.com/L-Malakar/oneCR/actions/workflows/android.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%208%2B%20%28arm64%29-green)](README.md)
-[![Version](https://img.shields.io/badge/version-0.3.5-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.7-orange)](CHANGELOG.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 </div>
@@ -47,22 +47,26 @@ Your calls never leave your phone. No accounts, no cloud, no telemetry — just 
 | **Manual "Check for updates"** — a row on the About page runs a real GitHub check on demand: spinner, "You're on the latest version", offline retry, or the full update page | **v0.3.5** |
 | **Flat minimal design pass** — shadowless stat tiles, unified corner radii and pill chips across dashboard, settings, About and event log; notification center and setup wizard untouched | **v0.3.5** |
 | **Green CI** — the workflow rewrite that fixes the zero-jobs instant failures and adds a manual "Run workflow" button | **v0.3.5** |
+| **Cellular call recording (M3 capture engine)** — a privileged shell capture process opens the telephony audio sources and streams PCM into the app: auto-record on detected calls (default ON), **Record now** on the Dashboard, a capability probe in Settings and the VOICE_CALL → dual → mic fallback chain | **v0.3.6** |
+| **VoIP call recording (dual-path mix)** — an armed MediaProjection session (Settings → Capture → Arm VoIP capture) records internet calls as playback capture + microphone, mixed into one WAV with the raw per-path WAVs kept beside it | **v0.3.7** |
+| **An updater that survives carrier NAT** — the release check falls back to GitHub's CDN release page when the unauthenticated API quota is exhausted; "Couldn't reach GitHub" is gone | **v0.3.7** |
 | **About rows open their own pages** — Privacy → PRIVACY.md, License → LICENSE, Build → Releases; plus Developer and Report-a-bug rows | **v0.2.6** |
 | **Top-bar home button + wizard Skip on re-run only** — the logo always returns to the Dashboard; the wizard's Skip appears only when re-run from Settings, never on first launch | **v0.2.6 / v0.3.1** |
-| Two-sided cellular call recording through the shell bridge | M3 |
-| VoIP call recording via playback capture + mic mix | M3 |
 | Recordings library with player, tags and local full-text search | M4 |
 | On-device transcription (whisper.cpp, multilingual) | M5 |
 | On-device call summaries (llama.cpp, Qwen2.5-1.5B default) | M5 |
 | Local export (TXT / SRT / VTT / MD / JSON / audio) | M4 |
 | Model manager (download with checksum verification, or sideload via SAF) | M5 |
 
-**v0.3.5 is still a detection-only build** — it pairs the privilege bridge with
-zero extra apps, sees/labels calls, checks GitHub for its own updates
-(automatically on launch, or on demand from About → Check for updates) and
-carries the polished v0.2.6-grade UI layer. No audio is recorded until M3
-(the WAV writer and recording journal landed in v0.3.4; the capture engine
-is next).
+**v0.3.7 records calls.** Cellular calls capture through the privileged
+shell bridge (v0.3.6 — auto-record on by default, Record now on the
+Dashboard, a capability probe in Settings). Internet calls record through
+the in-app dual-path mix (v0.3.7 — arm it in Settings → Capture, keep the
+call on speakerphone; the honest limits are documented below and in the app).
+The privilege bridge needs zero extra apps, the polished v0.2.6-grade UI
+layer carries it all, and the updater checks GitHub for new releases on its
+own — reliably, even on mobile networks. What is *not* here yet: the
+recordings library, search and export (M4), on-device AI (M5).
 
 ## Why oneCR is different
 
@@ -70,7 +74,7 @@ is next).
 - **No root, no PC, no extra daemon.** Since v0.3.0 oneCR pairs with your phone's own Wireless Debugging (the Android 11+ pairing protocol, implemented on-device in Kotlin: SPAKE2 over edwards25519 + TLS 1.3 + AES-128-GCM) — the privileged route that needs no third-party app. Prefer [Shizuku](https://shizuku.rikka.app/)? Switch modes in Settings.
 - **Auditable privileged surface.** The shell side is tiny and readable: a Shizuku AIDL service with `exec`/`getUid` — the embedded-ADB path runs the same minimal commands over adb.
 - **One-command builds.** `build.bat` on Windows checks the environment, generates a local signing keystore on first run, compiles everything and publishes `oneCR\Android\oneCR-v<version>.apk`.
-- **Tested protocol stack.** The pairing and shell protocol layers are covered by cross-validated unit tests (SPAKE2 against an independent reference implementation, RFC 5869 HKDF vectors, end-to-end TLS pairing/shell mocks) — 24 green tests.
+- **Tested protocol and capture stack.** The pairing and shell protocol layers are covered by cross-validated unit tests (SPAKE2 against an independent reference implementation, RFC 5869 HKDF vectors, end-to-end TLS pairing/shell mocks); the capture chain, mixer math and update-checker fallback join them — 207 green unit tests across the modules.
 
 ## Quick start (Windows)
 
@@ -100,8 +104,8 @@ Grab `oneCR-v<version>.apk` from [Releases](https://github.com/L-Malakar/oneCR/r
 1. **Android 8.0 or newer is required to install** (API 26+). The embedded-ADB privilege bridge needs **Android 11+** — the app checks that at runtime and shows a clear message, instead of refusing to install.
 2. Allow **"Install unknown apps"** for the browser/file manager you install from (Settings → Apps → Special access → Install unknown apps).
 3. Download the APK with a **browser**, not a chat app — WhatsApp/Telegram re-encode or truncate APK attachments, which really does produce a "problem parsing the package" error. Check the file size against the release page before installing.
-4. **Updating from v0.3.x:** installs in place — the release keystore is stable from v0.3.0 onward (and versionCode 13 is higher). **Updating from v0.2.x or earlier:** that keystore was rotated at v0.3.0 (the previous one was lost with the build machine), so Android refuses an in-place update once — uninstall the old version first, then install v0.3.5. If you build from source with your own `.signing/` folder, updates install in place instead. From v0.3.4 on, the app's built-in updater can carry you to every future release by itself.
-5. Verify the download if the installer says the package is corrupt: compare the file's SHA-256 with the one printed on the release page (`certutil -hashfile oneCR-v0.3.5.apk SHA256` on Windows). A truncated download is the most common cause of that error.
+4. **Updating from v0.3.x:** installs in place — the release keystore is stable from v0.3.0 onward (and versionCode 15 is higher). **Updating from v0.2.x or earlier:** that keystore was rotated at v0.3.0 (the previous one was lost with the build machine), so Android refuses an in-place update once — uninstall the old version first, then install v0.3.7. If you build from source with your own `.signing/` folder, updates install in place instead. From v0.3.4 on, the app's built-in updater can carry you to every future release by itself.
+5. Verify the download if the installer says the package is corrupt: compare the file's SHA-256 with the one printed on the release page (`certutil -hashfile oneCR-v0.3.7.apk SHA256` on Windows). A truncated download is the most common cause of that error.
 6. Some OEM ROMs (MIUI/ColorOS) block sideloads under "Install via USB" or Play Protect warnings — approve the install when prompted or temporarily disable Play Protect scanning (details in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
 
 ## Setting up the embedded ADB bridge
@@ -118,15 +122,15 @@ Constraints (same as every embedded-ADB recorder): Developer options stay enable
 
 ## FAQ
 
-**Does oneCR record calls yet?** Not until M3 — v0.3.x proves the privilege bridge and detects calls (the WAV writer and recording journal landed in v0.3.4; the capture engine is next). The roadmap is [docs/ROADMAP.md](docs/ROADMAP.md).
+**Does oneCR record calls yet?** Yes. Cellular calls record through the privileged shell bridge since v0.3.6 (auto-record is on by default). Internet calls (WhatsApp etc.) record since v0.3.7 through the armed MediaProjection + microphone mix — with honest limits: Android never exposes another app's voice stream to playback capture, so the far end reaches the mix acoustically (speakerphone recommended) and some devices silence the mic while the VoIP app itself captures. The roadmap is [docs/ROADMAP.md](docs/ROADMAP.md).
 
-**What changed in v0.3.4?** The in-app updater (GitHub release check on every open, update page above everything, notification with Cancel/Update actions, APK download with automatic install), the About page moved to its own screen behind the ⓘ icon beside the bell, a minimal-copy UI restyle, the M3 recorder foundations (WAV writer + recording journal + orphan sweep), and CI hardening (the Aliyun mirror is skipped on GitHub runners, wrapper validation, job timeouts).
+**What changed in v0.3.7?** VoIP dual-path capture (arm it in Settings → Capture; playback + mic mixed into one WAV, raw per-path WAVs kept), the `PcmMixer2` mixer and the `PcmSource` unification of shell and VoIP sessions, plus the "Couldn't reach GitHub" update-checker fix (CDN release-page fallback after the API quota). Full history: [CHANGELOG.md](CHANGELOG.md).
 
-**What does the in-app updater send anywhere?** One read-only GET to `api.github.com/repos/L-Malakar/oneCR/releases/latest` per app open, and the APK download only after you press Update. No identifiers, no telemetry, no other endpoints. See [PRIVACY.md](PRIVACY.md).
+**What does the in-app updater send anywhere?** One read-only GET to `api.github.com/repos/L-Malakar/oneCR/releases/latest` per app open (or, when that API's unauthenticated quota is exhausted — common behind carrier NAT — the same facts read from `github.com/L-Malakar/oneCR/releases/latest` on GitHub's CDN), and the APK download only after you press Update. No identifiers, no telemetry, no other endpoints. See [PRIVACY.md](PRIVACY.md).
 
 **Root needed?** No. The embedded ADB bridge uses the same Wireless Debugging pairing your PC's `adb pair` uses; Shizuku is optional, not required.
 
-**Is my call content sent anywhere?** No. oneCR has no servers and requests no cloud permissions; the `INTERNET` permission exists only to open local TLS sockets to your phone's own adbd (and, in M5, for model downloads you start). See [PRIVACY.md](PRIVACY.md).
+**Is my call content sent anywhere?** No. oneCR has no servers and requests no cloud permissions; the `INTERNET` permission exists only to open local TLS sockets to your phone's own adbd, for the updater's read-only release check, and (in M5) for model downloads you start. See [PRIVACY.md](PRIVACY.md).
 
 **Why is the APK bigger than v0.2.x (~9.5 MB vs ~1.5 MB)?** The bundled BoringSSL (Conscrypt) ships native TLS libraries for each ABI — that is what makes the on-device pairing possible without any external app.
 
@@ -139,7 +143,7 @@ oneCR/
 ├── core/                      shared model / utilities / design system
 ├── feature/                   onboarding (setup + pairing), library, settings screens
 ├── privilege/                 embedded-ADB bridge (v0.3.0) + Shizuku bridge (v0.2.0)
-├── service/                   call detection (v0.2.0) + recording service (M3)
+├── service/                   call detection (v0.2.0) + capture engine/recording service (v0.3.6–0.3.7)
 ├── data/                      JSONL event log + settings (v0.2.0), Room (M4), model storage
 ├── ai/                        whisper.cpp + llama.cpp JNI wrappers, pipeline
 ├── third_party/               pinned native dependencies (added at M5)
@@ -153,7 +157,7 @@ The full engineering plan, privilege model and database schema live in [docs/ARC
 
 ## Device compatibility
 
-The APK installs on Android 8+; detection works on Android 8+, and the capture features that arrive in M3 target Android 11+ on arm64-v8a. Behavior varies by OEM — see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for known constraints and how to add your device. Highlights: on OPPO/OnePlus/Realme enable "Disable permission monitoring"; on aggressive OEMs (MIUI/OxygenOS/One UI) exclude oneCR from battery optimization and allow auto-launch. Since v0.3.0 the privilege bridge needs only **Wireless debugging** — no Shizuku app required.
+The APK installs on Android 8+; detection works on Android 8+. Cellular shell capture (v0.3.6) follows the **Android 11+** privilege bridge; the VoIP mix (v0.3.7) needs **Android 10+** and is armed per session. Behavior varies by OEM — see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for known constraints and how to add your device. Highlights: on OPPO/OnePlus/Realme enable "Disable permission monitoring"; on aggressive OEMs (MIUI/OxygenOS/One UI) exclude oneCR from battery optimization and allow auto-launch. Since v0.3.0 the privilege bridge needs only **Wireless debugging** — no Shizuku app required.
 
 ## Developer
 
