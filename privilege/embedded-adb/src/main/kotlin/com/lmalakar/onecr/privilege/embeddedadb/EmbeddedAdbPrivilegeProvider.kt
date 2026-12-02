@@ -14,6 +14,8 @@ import com.lmalakar.onecr.privilege.api.PrivilegeProvider
 import com.lmalakar.onecr.privilege.api.PrivilegeState
 import com.lmalakar.onecr.privilege.api.ShellCommandResult
 import java.io.File
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -41,6 +43,9 @@ class EmbeddedAdbPrivilegeProvider(
     override val mode: PrivilegeMode = PrivilegeMode.EMBEDDED_ADB
 
     override var onHealthChanged: (() -> Unit)? = null
+
+    /** Serializes connect attempts — health pings and shell calls race otherwise. */
+    private val connectMutex = Mutex()
 
     private val appContext: Context = appContext.applicationContext
     private val store = PairingStore(appContext)
@@ -123,31 +128,41 @@ class EmbeddedAdbPrivilegeProvider(
         val active = client
         if (active != null && active.isAlive()) return@withContext PrivilegeState.OK
 
-        // Preferred: NSD discovery of _adb-tls-connect; fallback: last known port.
-        val endpoints = runCatching {
-            finder.discover(AdbDeviceFinder.Kind.CONNECT, timeoutMs = 3500)
-        }.getOrDefault(emptyList())
-        val candidates = buildList {
-            endpoints.forEach { add(it.host to it.port) }
-            if (store.lastConnectPort > 0) add("127.0.0.1" to store.lastConnectPort)
-        }
-        for ((host, port) in candidates) {
-            val attempt = AdbClient(identity!!, host, port)
-            val ok = runCatching {
-                attempt.connect()
-                true
-            }.getOrElse {
-                runCatching { attempt.close() }
-                false
+        // Health pings, shell commands and capture-stream opens all land here;
+        // without the mutex two of them dial concurrently and the loser leaks
+        // the winner's session (v0.3.9).
+        connectMutex.withLock {
+            val current = client
+            if (current != null && current.isAlive()) return@withLock PrivilegeState.OK
+
+            // Preferred: NSD discovery of _adb-tls-connect; fallback: last known port.
+            val endpoints = runCatching {
+                finder.discover(AdbDeviceFinder.Kind.CONNECT, timeoutMs = 3500)
+            }.getOrDefault(emptyList())
+            val candidates = buildList {
+                endpoints.forEach { add(it.host to it.port) }
+                if (store.lastConnectPort > 0) add("127.0.0.1" to store.lastConnectPort)
             }
-            if (ok) {
-                client = attempt
-                lastEndpoint = host to port
-                store.lastConnectPort = port
-                return@withContext PrivilegeState.OK
+            for ((host, port) in candidates) {
+                val attempt = AdbClient(identity!!, host, port)
+                val ok = runCatching {
+                    attempt.connect()
+                    true
+                }.getOrElse {
+                    runCatching { attempt.close() }
+                    false
+                }
+                if (ok) {
+                    // Close any stale client before replacing it.
+                    runCatching { client?.close() }
+                    client = attempt
+                    lastEndpoint = host to port
+                    store.lastConnectPort = port
+                    return@withLock PrivilegeState.OK
+                }
             }
+            PrivilegeState.PAIRING_LOST
         }
-        PrivilegeState.PAIRING_LOST
     }
 
     override suspend fun health(): PrivilegeState {
@@ -219,7 +234,9 @@ class EmbeddedAdbPrivilegeProvider(
             val endpoint = lastEndpoint
                 ?: throw java.io.IOException("bridge endpoint unknown — reconnect first")
             // A dedicated TLS session carries the PCM; the main command client
-            // (health pings, shell checks) stays untouched.
+            // (health pings, shell checks) stays untouched. The stream client
+            // closes its own socket if its handshake or shell-open fails
+            // (v0.3.9), so a throw here leaves nothing behind.
             AdbStreamClient(
                 identity = identity ?: throw java.io.IOException("bridge identity missing"),
                 host = endpoint.first,
