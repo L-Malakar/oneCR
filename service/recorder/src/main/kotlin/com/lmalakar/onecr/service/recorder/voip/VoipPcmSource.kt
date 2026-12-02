@@ -17,6 +17,7 @@ import java.io.InputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -132,9 +133,9 @@ class VoipPcmSource(
         micRecord = mic
         micWav = micWriter
 
-        workers += Thread({ readerLoop(playbackRecord, playbackQueue, playbackWav) }, "onecr-voip-playback")
+        workers += Thread({ readerLoop(playbackRecord, playbackQueue, playbackWav) { mixer.closeA() } }, "onecr-voip-playback")
         micRecord?.let { mic ->
-            workers += Thread({ readerLoop(mic, micQueue, micWav) }, "onecr-voip-mic")
+            workers += Thread({ readerLoop(mic, micQueue, micWav) { mixer.closeB() } }, "onecr-voip-mic")
         }
         workers += Thread({ mixerLoop() }, "onecr-voip-mixer")
         workers.forEach {
@@ -156,16 +157,18 @@ class VoipPcmSource(
 
     override fun close() {
         stop()
+        // Unblock the mixer first (it may sit in pipe.write with nobody reading
+        // after an engine-pump death), then let the workers finish.
+        runCatching { pipe.close() }
         workers.forEach { runCatching { it.join(THREAD_JOIN_MS) } }
         workers.clear()
-        runCatching { pipe.close() }
     }
 
     // ------------------------------------------------------------------
     // Internals
     // ------------------------------------------------------------------
 
-    private fun readerLoop(record: AudioRecord, queue: ArrayBlockingQueue<Chunk>, wav: WavWriter?) {
+    private fun readerLoop(record: AudioRecord, queue: ArrayBlockingQueue<Chunk>, wav: WavWriter?, closed: () -> Unit) {
         val buf = ByteArray(READ_CHUNK_BYTES)
         try {
             record.startRecording()
@@ -175,7 +178,18 @@ class VoipPcmSource(
                 val usable = n - (n % 2)
                 if (usable > 0) {
                     runCatching { wav?.writePcm(buf, usable) }
-                    queue.put(Chunk(buf.copyOf(usable), last = false))
+                    // Offer with a timeout instead of a blocking put: when the
+                    // consumer dies (engine pump IOException) a blocking put
+                    // would strand this thread — and its AudioRecord — forever.
+                    var delivered = false
+                    while (!delivered && !stopped.get()) {
+                        delivered = queue.offer(
+                            Chunk(buf.copyOf(usable), last = false),
+                            OFFER_TIMEOUT_MS,
+                            TimeUnit.MILLISECONDS,
+                        )
+                    }
+                    if (!delivered) break
                 }
             }
         } catch (_: Throwable) {
@@ -187,7 +201,16 @@ class VoipPcmSource(
                 wav?.finalize()
                 wav?.close()
             }
-            runCatching { queue.put(Chunk(ByteArray(0), last = true)) }
+            runCatching { offerLast(queue) }
+            closed()
+        }
+    }
+
+    /** Non-blocking end-of-stream marker. */
+    private fun offerLast(queue: ArrayBlockingQueue<Chunk>) {
+        var done = false
+        while (!done && !stopped.get()) {
+            done = queue.offer(Chunk(ByteArray(0), last = true), OFFER_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         }
     }
 
@@ -197,13 +220,20 @@ class VoipPcmSource(
             var aDone = false
             // The mic path is "done" from the start when it does not exist.
             var bDone = micRecord == null
+            if (aDone) mixer.closeA()
+            if (bDone) mixer.closeB()
             while (!stopped.get()) {
                 if (SystemClock.elapsedRealtime() - startedAtElapsed > maxDurationMs) break
                 if (!aDone) aDone = drain(playbackQueue, mixer::pushA)
                 if (!bDone) bDone = drain(micQueue, mixer::pushB)
+                if (aDone) mixer.closeA() // v0.3.9: a dead path must not stall the mix
+                if (bDone) mixer.closeB()
                 val n = mixer.mixInto(out)
-                if (n > 0) pipe.write(out, 0, n)
-                if (aDone && bDone) break
+                if (n > 0) {
+                    pipe.write(out, 0, n)
+                } else if (mixer.isDrained) {
+                    break
+                }
                 if (n == 0) Thread.sleep(MIXER_IDLE_SLEEP_MS)
             }
         } catch (_: Throwable) {
@@ -234,6 +264,9 @@ class VoipPcmSource(
         const val READ_CHUNK_BYTES = 4 * 1024
         const val MIX_CHUNK_BYTES = 8 * 1024
         const val MIXER_IDLE_SLEEP_MS = 5L
+
+        /** Queue backpressure window — never block forever on a dead consumer. */
+        const val OFFER_TIMEOUT_MS = 200L
         const val THREAD_JOIN_MS = 2_000L
         const val MIN_BUFFER_BYTES = 8 * 1024
     }
