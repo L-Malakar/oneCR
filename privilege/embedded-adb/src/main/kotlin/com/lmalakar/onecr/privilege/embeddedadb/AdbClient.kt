@@ -39,21 +39,31 @@ internal class AdbClient(
         if (isAlive()) return
         closeQuietly()
         val s = TlsSupport.connect(identity, host, port, connectTimeoutMs)
-        val i = DataInputStream(BufferedInputStream(s.inputStream))
-        val o = s.outputStream
-        writePacket(o, CMD_CNXN, VERSION, DEFAULT_MAX_PAYLOAD, "host::onecr".toByteArray())
-        val (cmd, arg0, arg1, payload) = readPacket(i)
-        when (cmd) {
-            CMD_CNXN -> {
-                maxPayload = arg1.takeIf { it > 0 } ?: DEFAULT_MAX_PAYLOAD
+        // The TLS socket is owned from here on: any failure below must close it
+        // (the health monitor polls candidates in a loop — every failed
+        // handshake used to leak one socket).
+        try {
+            val i = DataInputStream(BufferedInputStream(s.inputStream))
+            val o = s.outputStream
+            writePacket(o, CMD_CNXN, VERSION, DEFAULT_MAX_PAYLOAD, "host::onecr".toByteArray())
+            val (cmd, arg0, arg1, payload) = readPacket(i)
+            when (cmd) {
+                CMD_CNXN -> {
+                    maxPayload = arg1.takeIf { it > 0 }
+                        ?.coerceAtMost(MAX_PAYLOAD_LIMIT)
+                        ?: DEFAULT_MAX_PAYLOAD
+                }
+                CMD_AUTH -> throw IOException("device demands legacy AUTH — pairing key not accepted")
+                else -> throw IOException("unexpected packet ${cmdString(cmd)} during CNXN handshake")
             }
-            CMD_AUTH -> throw IOException("device demands legacy AUTH — pairing key not accepted")
-            else -> throw IOException("unexpected packet ${cmdString(cmd)} during CNXN handshake")
+            socket = s
+            input = i
+            output = o
+            frameCarry = ByteArray(0)
+        } catch (t: Throwable) {
+            runCatching { s.close() }
+            throw t
         }
-        socket = s
-        input = i
-        output = o
-        frameCarry = ByteArray(0)
     }
 
     /** Cheap liveness probe (TLS session open). */
@@ -175,18 +185,19 @@ internal class AdbClient(
     }
 
     // ------------------------------------------------------------------
-    // Packet codec (adb.h): cmd(4) arg0 arg1 len checksum magic
+    // Packet codec (AOSP adb.h types.h amessage): cmd(4) arg0 arg1 len
+    // checksum magic — native (little-endian) order, magic = cmd ^ 0xffffffff.
     // ------------------------------------------------------------------
 
     private fun writePacket(out: OutputStream, cmd: Int, arg0: Int, arg1: Int, payload: ByteArray) {
         val checksum = payload.sumOf { (it.toInt() and 0xFF).toLong() }.toInt()
-        val buf = ByteBuffer.allocate(24 + payload.size).order(ByteOrder.BIG_ENDIAN)
+        val buf = ByteBuffer.allocate(24 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
         buf.putInt(cmd)
         buf.putInt(arg0)
         buf.putInt(arg1)
         buf.putInt(payload.size)
         buf.putInt(checksum)
-        buf.putInt(checksum.inv()) // magic = checksum ^ 0xffffffff
+        buf.putInt(cmd.inv()) // magic = command ^ 0xffffffff (adbd's check_header)
         buf.put(payload)
         out.write(buf.array())
         out.flush()
@@ -195,24 +206,27 @@ internal class AdbClient(
     private fun readPacket(input: DataInputStream): Packet {
         val header = ByteArray(24)
         input.readFully(header)
-        val bb = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
+        val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
         val cmd = bb.int
         val arg0 = bb.int
         val arg1 = bb.int
         val len = bb.int
         val checksum = bb.int
         val magic = bb.int
-        if (checksum != magic.inv()) {
-            throw IOException("adb packet checksum/magic mismatch")
+        if (magic != cmd.inv()) {
+            throw IOException("adb packet magic/command mismatch")
         }
-        if (len < 0 || len > maxPayload * 2) {
+        if (len < 0 || len > maxPayload) {
             throw IOException("adb packet payload ${len}B exceeds sane bounds")
         }
         val payload = ByteArray(len)
         if (len > 0) input.readFully(payload)
-        val actual = payload.sumOf { (it.toInt() and 0xFF).toLong() }.toInt()
-        if (len > 0 && actual != checksum) {
-            throw IOException("adb packet payload checksum mismatch")
+        // Version 0x01000001 sends data_check = 0; verify only a declared one.
+        if (len > 0 && checksum != 0) {
+            val actual = payload.sumOf { (it.toInt() and 0xFF).toLong() }.toInt()
+            if (actual != checksum) {
+                throw IOException("adb packet payload checksum mismatch")
+            }
         }
         return Packet(cmd, arg0, arg1, payload)
     }
@@ -221,10 +235,10 @@ internal class AdbClient(
 
     private fun cmdString(cmd: Int): String = String(
         byteArrayOf(
-            ((cmd ushr 24) and 0xFF).toByte(),
-            ((cmd ushr 16) and 0xFF).toByte(),
-            ((cmd ushr 8) and 0xFF).toByte(),
             (cmd and 0xFF).toByte(),
+            ((cmd ushr 8) and 0xFF).toByte(),
+            ((cmd ushr 16) and 0xFF).toByte(),
+            ((cmd ushr 24) and 0xFF).toByte(),
         ),
     )
 
@@ -243,6 +257,7 @@ internal class AdbClient(
     companion object {
         private const val VERSION = 0x01000001
         private const val DEFAULT_MAX_PAYLOAD = 256 * 1024
+        private const val MAX_PAYLOAD_LIMIT = 1024 * 1024
         private const val CONNECT_TIMEOUT_MS = 10_000
 
         private val CMD_CNXN = cmdInt("CNXN")
@@ -260,11 +275,11 @@ internal class AdbClient(
         private val NEXT_LOCAL_ID = AtomicInteger(1)
         private val EMPTY = ByteArray(0)
 
-        /** adb commands are stored as 4-char strings read big-endian on the wire. */
+        /** adb commands are the ASCII command in little-endian wire order. */
         private fun cmdInt(s: String): Int =
-            ((s[0].code and 0xFF) shl 24) or
-                ((s[1].code and 0xFF) shl 16) or
-                ((s[2].code and 0xFF) shl 8) or
-                (s[3].code and 0xFF)
+            (s[0].code and 0xFF) or
+                ((s[1].code and 0xFF) shl 8) or
+                ((s[2].code and 0xFF) shl 16) or
+                ((s[3].code and 0xFF) shl 24)
     }
 }
