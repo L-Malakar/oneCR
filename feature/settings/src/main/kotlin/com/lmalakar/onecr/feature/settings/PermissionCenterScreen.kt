@@ -23,8 +23,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Phone
@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import com.lmalakar.onecr.core.designsystem.component.IconTile
 import com.lmalakar.onecr.core.model.PermissionSnapshot
 import kotlinx.coroutines.flow.StateFlow
 
@@ -168,12 +170,19 @@ fun PermissionCenterScreen(
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // v0.3.11: same sub-page header language as the event log — bold
+        // titleLarge title over a divider — so both in-settings pages read
+        // like the About/notification-center overlays.
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
-            Column {
-                Text("Permission center", style = MaterialTheme.typography.headlineSmall)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Permission center",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
                 Text(
                     "Everything is optional — features degrade, nothing breaks.",
                     style = MaterialTheme.typography.bodySmall,
@@ -181,6 +190,7 @@ fun PermissionCenterScreen(
                 )
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         when (mode) {
             Mode.LIST -> {
@@ -222,8 +232,8 @@ fun PermissionCenterScreen(
 
         Spacer(modifier = Modifier.size(8.dp))
         Text(
-            "Coming with M3+: RECORD_AUDIO (capture), MediaProjection consent (VoIP far end), " +
-                "READ_CONTACTS (optional contact names, M4). See PRIVACY.md for the full table.",
+            "Recording is live (M3). Coming next: the recordings library (M4) and " +
+                "READ_CONTACTS for optional caller names (M4). See PRIVACY.md for the full table.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -246,7 +256,7 @@ private fun guided(
     if (pending.isEmpty()) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.primaryContainer,
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -265,7 +275,7 @@ private fun guided(
                 }
                 Text(
                     "Detection can see cellular and VoIP calls and survives battery savers. " +
-                        "New asks (microphone for capture) will appear here in M3.",
+                        "If a future feature needs a new grant, it appears here first — one tap, one dialog.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
@@ -290,7 +300,7 @@ private fun guided(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.primaryContainer,
     ) {
         Column(
@@ -351,23 +361,26 @@ private fun rows(tasks: List<Pair<GuidedTask, () -> Unit>>) {
     tasks.forEach { (task, action) ->
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        imageVector = if (task.granted) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-                        contentDescription = null,
-                        tint = if (task.granted) {
-                            MaterialTheme.colorScheme.primary
+                    IconTile(
+                        if (task.granted) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                        containerColor = if (task.granted) {
+                            MaterialTheme.colorScheme.primaryContainer
                         } else {
-                            MaterialTheme.colorScheme.error
+                            MaterialTheme.colorScheme.errorContainer
                         },
-                        modifier = Modifier.size(18.dp),
+                        iconColor = if (task.granted) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        },
                     )
                     Text(
                         task.title,
