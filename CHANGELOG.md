@@ -4,6 +4,91 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.10] — 2026-12-03
+
+The update-page release. "What's new" finally renders the GitHub release
+body as markdown (headings, emphasis, lists, links, code — not a raw text
+wall), long notes collapse behind a **Read more / Show less** control, the
+page itself was redesigned clean and modern, and the check became
+rate-limit-proof. A full code review across every module fixed ten real
+bugs in detection, recording and the privilege bridge; the update page,
+About page and notification center now respect the system bars.
+
+### Added
+- **Markdown rendering for What's new** (new `ui/update/Markdown.kt` +
+  `MarkdownText.kt`): a small GitHub-flavoured parser (headings 1-6, bold /
+  italic / strikethrough, inline code, links incl. autolinks and images-as-
+  links, bullet / ordered / task lists, fenced code, block quotes, rules)
+  and a Compose renderer styled entirely from the Material scheme. Pure
+  Kotlin, unit-tested (`MarkdownParserTest`, 12 tests) and hardened against
+  hostile input — parse never throws.
+- **Read more / Show less** on the What's new card: notes longer than ~480
+  characters or 14 lines collapse to a 190 dp window with a fade-out edge;
+  the control expands them in place. State survives rotation
+  (`rememberSaveable`, keyed per release).
+- **ATOM feed update source**: `releases.atom` — quota-free like the web
+  pages but carrying the full rendered release body — so version *and*
+  notes resolve even when api.github.com is rate-limited (the usual cause
+  of the old "Couldn't reach GitHub"). The rendered HTML is converted back
+  to markdown by `MarkdownParser.htmlToMarkdown`. The five-source chain is
+  now REST latest → REST list → ATOM → web latest → web list, all under a
+  single 30 s budget (was ~100 s of serial timeouts on a blackholed
+  network).
+- Redesigned **update page**: hero card with `current → new` version chips
+  and release date, markdown What's-new card, progress card with kB
+  counters, and **Later / Download & install** actions pinned to the bottom
+  (thumb-reachable, label switches to "Install" once the APK is on disk).
+- Observable **install-grant state** (`UpdateCoordinator.canInstall`): the
+  "allow installs" helper line updates the moment the user returns from the
+  system screen instead of sticking until an unrelated recomposition.
+
+### Fixed
+- **RecordingService killed itself on startup**: the `voipArmed` collector
+  received the StateFlow's replayed `false` inside `onCreate` and called
+  `stopSelf()` before `onStartCommand` could run `startForeground` —
+  cellular recordings lost their foreground protection and VoIP arming
+  died on Android 14. The collector now reacts to transitions only.
+- **Failed sessions parked the recorder service forever** when they failed
+  before the first Recording state ("Preparing capture…" with no timeout);
+  Failed now stops the service unless a VoIP session is armed.
+- **Session-claim race**: the loser of a fast VoIP + cellular double-trigger
+  published `UiState.Failed`, clobbering the winner's Recording state for
+  the whole call. The loser logs and cleans up quietly now.
+- **VoipPcmSource constructor leak**: a mic-half throw (revoked RECORD_AUDIO,
+  disk full) leaked the already-initialized playback AudioRecord and open
+  WAV files — everything opened so far is released before rethrowing.
+- **Stale post-call continuation clobbered a fresh call**: the CallEnded
+  handler published `Idle` only after up to ~1.5 s of CallLog enrichment
+  suspension, so a call that started in that window had its state (and its
+  auto-recording) torn down. Live state clears synchronously; only the log
+  line waits for enrichment.
+- **Main-thread file IO at every detection start**: `loadRecent` read up to
+  2000 JSONL lines on the caller's (main) thread — moved to the confined
+  lane; `EventLogStore` also stopped re-reading the whole file inside every
+  append once the cap was reached (amortized line counter).
+- **adb stream wire race**: the reader loop's OKAY ACK was written outside
+  the monitor guarding `stop()`/stdin writes — a stop landing mid-session
+  could interleave frames on the one TLS socket. All writes are serialized
+  under the same lock now.
+- **Shizuku capture dropped the granted sample rate**: `RATE|<hz>` on the
+  capture process's stderr was drained to nowhere, so WAV headers, journal
+  sampleRate and duration math were wrong whenever the HAL granted a rate
+  other than the requested one. The rate now travels as a small header
+  ahead of the PCM on the binder pipe (striped byte-exact app-side; dex
+  version bumped to 4 so Shizuku reloads the service).
+- **Updater cancellation holes**: the web-fallback stage swallowed
+  CancellationException (a cancelled scope reported failure instead of
+  stopping), and the APK download loop had no cancellation point — it kept
+  streaming a cancelled download to disk. Both rethrow/check now.
+- **System-bar spacing**: the update page, About page and notification
+  center render outside the shell Scaffold edge to edge — content used to
+  start under the status clock and end under the navigation buttons
+  (back/home/recents). All three now pad for status bar and navigation bar.
+
+### Changed
+- Version bumped to 0.3.10 (versionCode 18); release notes for every
+  version since 0.3.5 kept under `docs/release-notes/`.
+
 ## [0.3.9] — 2026-12-02
 
 The full-code-audit release. Every module was re-reviewed end to end, which
