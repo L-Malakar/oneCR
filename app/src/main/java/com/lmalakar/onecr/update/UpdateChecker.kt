@@ -52,13 +52,23 @@ class UpdateChecker(
 
     suspend fun check(currentVersion: String): UpdateCheck = withContext(Dispatchers.IO) {
         var sawAnswer = false
+        // v0.3.10: the whole chain runs against one deadline. The old four
+        // (now five) sources each waited their full connect+read timeout, so
+        // a blackholed network held the About row's "Talking to GitHub…" for
+        // ~100 s with no way out; past the budget the remaining sources are
+        // skipped and the check fails fast with honest advice.
+        val deadline = System.currentTimeMillis() + CHECK_BUDGET_MS
         val tracked: suspend (String) -> String? = { url ->
-            // Cancellation is not a network answer — rethrow so a cancelled
-            // scope stops marching through the four sources (v0.3.9).
-            runCatching { fetch(url) }
-                .onFailure { if (it is CancellationException) throw it }
-                .getOrNull()
-                ?.also { sawAnswer = true }
+            if (System.currentTimeMillis() > deadline) {
+                null
+            } else {
+                // Cancellation is not a network answer — rethrow so a cancelled
+                // scope stops marching through the sources (v0.3.9).
+                runCatching { fetch(url) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+                    ?.also { sawAnswer = true }
+            }
         }
 
         // 1) REST API latest — the rich payload (release notes, date, assets).
@@ -70,15 +80,19 @@ class UpdateChecker(
         //    the list does not: a 404 when the newest release is a draft or
         //    prerelease, and stale 404s served for minutes right after a
         //    release is published. The list also answers the spent-quota 403
-        //    question the same way — by falling through to the web pages.
+        //    question the same way — by falling through to the web sources.
         tracked(GithubReleases.LIST_URL)
             ?.let { body -> GithubReleases.parseList(body) }
             ?.let { info -> return@withContext decide(currentVersion, info) }
 
-        // 3+4) Web pages (v0.3.7) — CDN-fronted, quota-free; v0.3.8 also tries
-        //    the /releases list page when the latest page yields no tag
-        //    (repo without releases, redirect quirks).
-        runCatching { GithubReleases.latestViaWeb(tracked) }.getOrNull()
+        // 3) Quota-free web sources (v0.3.7, redesigned v0.3.10): the ATOM
+        //    feed first — tag + date AND the rendered release notes in one
+        //    request, so "What's new" works even with the API rate-limited —
+        //    then the releases/latest page and the plain /releases page (tag
+        //    only) when the feed misbehaves.
+        runCatching { GithubReleases.latestViaWeb(tracked) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
             ?.let { info -> return@withContext decide(currentVersion, info) }
 
         // Nothing installable anywhere. Distinguish the two real cases —
@@ -100,6 +114,9 @@ class UpdateChecker(
 
 private const val CONNECT_TIMEOUT_MS = 8_000
 private const val READ_TIMEOUT_MS = 12_000
+
+/** Whole-chain budget (v0.3.10) — see [UpdateChecker.check]. */
+private const val CHECK_BUDGET_MS = 30_000
 
 /** Plain JVM HTTP GET; returns null for any non-2xx or IO error. */
 internal suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO) {
