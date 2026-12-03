@@ -44,15 +44,37 @@ class EventLogStore(
     /** Serializes append/trim/clear across threads (detection + recorder + sweep). */
     private val ioLock = Any()
 
+    /**
+     * Cached line count (v0.3.10). The old trim re-read the whole file inside
+     * whole file inside EVERY append once the cap was reached — O(file) IO
+     * per event in the steady state. The count now increments in place and
+     * the file is only re-read at the rewrite itself.
+     */
+    private var lineCount = -1
+
     /** Appends one entry (best effort — IO errors are swallowed, never thrown). */
     fun append(entry: EventLogEntry) {
         runCatching {
             synchronized(ioLock) {
                 logFile.appendText(lineOf(entry) + "\n")
-                trimIfNeeded()
+                lineCount = if (lineCount < 0) {
+                    // First append this process: establish the real count.
+                    runCatching { logFile.readLines().size }.getOrDefault(0)
+                } else {
+                    lineCount + 1
+                }
+                if (lineCount > maxLines) {
+                    val lines = runCatching { logFile.readLines() }.getOrNull()
+                    if (lines != null) {
+                        runCatching {
+                            logFile.writeText(lines.takeLast(keepLines).joinToString("\n", postfix = "\n"))
+                        }
+                        lineCount = minOf(lines.size, keepLines)
+                    }
+                }
             }
         }
-    }
+ }
 
     /** Loads the newest [limit] entries, oldest first. */
     fun loadRecent(limit: Int = 100): List<EventLogEntry> {
@@ -62,7 +84,7 @@ class EventLogStore(
 
     /** Wipes the log file. */
     fun clear() {
-        runCatching { synchronized(ioLock) { logFile.delete() } }
+        runCatching { synchronized(ioLock) { logFile.delete(); lineCount = 0 } }
     }
 
     // ------------------------------------------------------------------
@@ -107,12 +129,6 @@ class EventLogStore(
             idx++
         }
         return unescape(raw.toString())
-    }
-
-    private fun trimIfNeeded() {
-        val lines = runCatching { logFile.readLines() }.getOrNull() ?: return
-        if (lines.size <= maxLines) return
-        runCatching { logFile.writeText(lines.takeLast(keepLines).joinToString("\n", postfix = "\n")) }
     }
 
     companion object {
