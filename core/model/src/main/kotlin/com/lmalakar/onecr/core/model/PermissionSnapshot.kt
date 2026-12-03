@@ -32,6 +32,23 @@ data class PermissionSnapshot(
             batteryExempt,
         ).count { !it }
 
+    /**
+     * v0.3.11: the grants oneCR actually asks for in this release, and how
+     * many of them are in — the summary strings on the dashboard and the
+     * settings page derive from these instead of a hardcoded "5" that would
+     * go stale the day a sixth grant appears.
+     */
+    val grantTotal: Int
+        get() = listOf(
+            phoneGranted,
+            callLogGranted,
+            notificationsGranted,
+            notificationListenerEnabled,
+            batteryExempt,
+        ).size
+
+    val grantedCount: Int get() = grantTotal - missingCount
+
     val allGranted: Boolean get() = missingCount == 0
 
     companion object {
