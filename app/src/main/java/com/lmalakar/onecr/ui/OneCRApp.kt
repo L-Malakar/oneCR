@@ -155,6 +155,10 @@ fun OneCRApp(container: AppContainer) {
     // "Check for updates" row reads it here (v0.3.5).
     val updateInfo by container.updateCoordinator.available.collectAsState()
     val updateManualCheck by container.updateCoordinator.manualCheck.collectAsState()
+    // v0.3.10: the install grant as state — the update page's helper line
+    // updates the moment the user returns from the grant screen instead of
+    // sticking until an unrelated recomposition.
+    val canInstallApks by container.updateCoordinator.canInstall.collectAsState()
 
     // v0.3.7: the VoIP arm state drives the Settings capture card.
     val voipArmed by container.recorder.voipArmed.collectAsState()
@@ -549,7 +553,7 @@ fun OneCRApp(container: AppContainer) {
                 info = info,
                 currentVersion = container.appInfo.versionName,
                 downloadState = updateDownload,
-                canInstallApks = container.updateCoordinator.canInstallApks(),
+                canInstallApks = canInstallApks,
                 logoRes = R.drawable.ic_brand_logo,
                 onUpdate = { container.updateCoordinator.onUpdatePressed() },
                 onCancel = { container.updateCoordinator.dismissForSession() },
