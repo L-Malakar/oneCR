@@ -1,6 +1,6 @@
 package com.lmalakar.onecr.update
 
-import com.lmalakar.onecr.ui.update.MarkdownParser
+import com.lmalakar.onecr.core.designsystem.component.MarkdownParser
 
 /**
  * One GitHub release, reduced to what the updater needs (v0.3.3).
