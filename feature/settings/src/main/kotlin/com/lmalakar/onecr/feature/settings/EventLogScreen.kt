@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lmalakar.onecr.core.designsystem.component.EmptyState
+import com.lmalakar.onecr.core.designsystem.component.KindChip
 import com.lmalakar.onecr.data.files.EventLogEntry
 import kotlinx.coroutines.flow.StateFlow
 import java.text.SimpleDateFormat
@@ -58,22 +63,30 @@ fun EventLogScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 16.dp, vertical = 24.dp),
+            .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // v0.3.11: the sub-page header matches the About/notification-center
+        // language — bold titleLarge title, support line, divider under it —
+        // instead of the quieter headlineSmall row only this screen used.
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("Event log", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "${entries.size} entries — files/logs/events.jsonl (local only)",
+                    "Event log",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "${entries.size} entries · stored only on this phone",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         OutlinedButton(onClick = onClear, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -82,28 +95,23 @@ fun EventLogScreen(
         }
 
         if (entries.isEmpty()) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-            ) {
-                Text(
-                    "No events yet. Start detection from the Dashboard, then make a call — " +
-                        "every detected event lands here with a timestamp.",
-                    modifier = Modifier.padding(16.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            EmptyState(
+                icon = Icons.Filled.ReceiptLong,
+                title = "No events yet",
+                description = "Start detection from the Dashboard, then make a call — " +
+                    "every detected event lands here with a timestamp.",
+                modifier = Modifier.weight(1f),
+            )
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
             ) {
                 items(entries.asReversed()) { entry ->
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
@@ -111,7 +119,7 @@ fun EventLogScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                KindBadge(entry.kind)
+                                KindChip(entry.kind)
                                 Text(
                                     timeFormat.format(Date(entry.timestampMillis)),
                                     style = MaterialTheme.typography.labelSmall,
@@ -130,38 +138,8 @@ fun EventLogScreen(
     }
 }
 
-@Composable
-private fun KindBadge(kind: String) {
-    val label = when (kind) {
-        EventLogEntry.KIND_CALL -> "call"
-        EventLogEntry.KIND_VOIP -> "voip"
-        EventLogEntry.KIND_PRIVILEGE -> "bridge"
-        EventLogEntry.KIND_SERVICE -> "service"
-        EventLogEntry.KIND_ERROR -> "error"
-        else -> kind
-    }
-    val isError = kind == EventLogEntry.KIND_ERROR
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (isError) {
-            MaterialTheme.colorScheme.errorContainer
-        } else {
-            MaterialTheme.colorScheme.secondaryContainer
-        },
-    ) {
-        Text(
-            label,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isError) {
-                MaterialTheme.colorScheme.onErrorContainer
-            } else {
-                MaterialTheme.colorScheme.onSecondaryContainer
-            },
-            fontWeight = FontWeight.Bold,
-        )
-    }
-}
+// v0.3.11: the kind badge lives in core/designsystem (KindChip) — shared
+// with the dashboard's activity feed and the notification center.
 
 @Composable
 private fun rememberFormat(): SimpleDateFormat =
