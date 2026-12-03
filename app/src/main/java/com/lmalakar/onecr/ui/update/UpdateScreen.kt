@@ -25,7 +25,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lmalakar.onecr.update.DownloadState
 import com.lmalakar.onecr.update.UpdateInfo
+import com.lmalakar.onecr.core.designsystem.component.SectionHeader
 
 /** Show the Read-more control above this many characters / lines. */
 private const val COLLAPSE_CHARS = 480
@@ -113,7 +114,9 @@ fun UpdateScreen(
             // ---- Hero -------------------------------------------------------
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
+                // v0.3.11: 20 dp — the same radius as the dashboard and About
+                // brand heroes; 24 dp made this card the odd one out.
+                shape = RoundedCornerShape(20.dp),
             ) {
                 Box(
                     modifier = Modifier
@@ -134,7 +137,7 @@ fun UpdateScreen(
                     ) {
                         Image(
                             painter = painterResource(logoRes),
-                            contentDescription = null,
+                            contentDescription = "oneCR logo",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .size(64.dp)
@@ -175,12 +178,9 @@ fun UpdateScreen(
             }
 
             // ---- What's new ---------------------------------------------------
-            Text(
-                text = "What's new",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            // v0.3.11: the shared eyebrow label — the only screen in the app
+            // that still hand-rolled its section title.
+            SectionHeader("What's new")
             NotesCard(info = info, onOpenReleasePage = onOpenReleasePage)
 
             // ---- Download state ------------------------------------------------
@@ -203,7 +203,7 @@ fun UpdateScreen(
                 }
 
                 is DownloadState.Failed -> Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -325,7 +325,9 @@ private fun NotesCard(info: UpdateInfo, onOpenReleasePage: () -> Unit) {
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
-        Column(modifier = Modifier.padding(4.dp)) {
+        // v0.3.11: 8 dp — the 4 dp interior was the only one below the app's
+        // 8 dp floor; its children already carried the breathing room.
+        Column(modifier = Modifier.padding(8.dp)) {
             when {
                 hasNotes -> {
                     Box {
@@ -390,7 +392,7 @@ private fun NotesCard(info: UpdateInfo, onOpenReleasePage: () -> Unit) {
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Filled.OpenInNew,
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                     contentDescription = null,
                     modifier = Modifier.size(14.dp),
                 )
@@ -405,7 +407,7 @@ private fun NotesCard(info: UpdateInfo, onOpenReleasePage: () -> Unit) {
 private fun DownloadProgressRow(state: DownloadState.Running) {
     val pct = state.totalBytes?.let { if (it > 0) state.bytes.toFloat() / it else null }
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth(),
     ) {
