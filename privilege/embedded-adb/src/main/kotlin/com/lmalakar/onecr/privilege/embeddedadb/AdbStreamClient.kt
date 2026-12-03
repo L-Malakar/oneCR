@@ -140,8 +140,12 @@ internal class AdbStreamClient(
                     AdbWire.CMD_WRTE -> {
                         if (arg1 != localId) throw IOException("WRTE id mismatch ($arg0, $arg1)")
                         routeFrames(payload)
-                        // adb ACKs every WRTE with OKAY.
-                        AdbWire.writePacket(output, AdbWire.CMD_OKAY, localId, remoteId, AdbWire.EMPTY)
+                        // adb ACKs every WRTE with OKAY — under the SAME monitor
+                        // as stop()/writeStdin(). The ACK used to be written
+                        // outside the lock, so a stop landing mid-session could
+                        // interleave its frames with the ACK on the one TLS
+                        // socket and corrupt the wire (fixed v0.3.10).
+                        sendAck()
                     }
 
                     AdbWire.CMD_CLSE -> {
@@ -210,6 +214,12 @@ internal class AdbStreamClient(
             val tail = text.substring(idx + 5).lineSequence().firstOrNull().orEmpty()
             grantedRate = tail.trim().toIntOrNull() ?: 0
         }
+    }
+
+    /** The one WRTE ACK — serialized with stop()/writeStdin() on `this`. */
+    @Synchronized
+    private fun sendAck() {
+        runCatching { AdbWire.writePacket(output, AdbWire.CMD_OKAY, localId, remoteId, AdbWire.EMPTY) }
     }
 
     @Synchronized
