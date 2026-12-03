@@ -41,5 +41,8 @@ dependencies {
     api(libs.androidx.compose.material3)
     api(libs.androidx.compose.ui.tooling.preview)
     debugImplementation(libs.androidx.compose.ui.tooling)
-    
+    // v0.3.12: MarkdownText (task-list icons) moved here from :app so the
+    // settings feature can render release notes too — exported as api so
+    // dependent modules don't repeat it.
+    api(libs.androidx.compose.material.icons.extended)
 }
