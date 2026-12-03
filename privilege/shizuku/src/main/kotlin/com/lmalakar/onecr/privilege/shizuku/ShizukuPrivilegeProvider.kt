@@ -306,8 +306,11 @@ class ShizukuPrivilegeProvider(
         private const val PERMISSION_REQUEST_CODE = 1001
 
         /** User-service dex version — bump when the AIDL changes (Shizuku re-loads it).
-         *  v3 = M3 capture AIDL (openCaptureStream). */
-        private const val USER_SERVICE_VERSION = 3
+         *  v3 = M3 capture AIDL (openCaptureStream).
+         *  v4 = v0.3.10 rate-header plumbing (ShellService writes the granted
+         *  rate as a `RATE|n` header on the PCM pipe; bumping the version makes
+         *  Shizuku reload the dex so the new pump code is actually used). */
+        private const val USER_SERVICE_VERSION = 4
 
         /** bindUserService needs Shizuku server API 10+. */
         private const val MIN_SERVER_API = 10
@@ -322,17 +325,27 @@ class ShizukuPrivilegeProvider(
  * the service. awaitExit blocks until [stop] or the timeout — exit codes are
  * not transported over the binder pipe, so a natural process exit still
  * returns null after the deadline (the engine never relies on it).
+ *
+ * v0.3.10: the PCM pipe carries a small `RATE|<hz>\n` header (see
+ * [ShellService.openCaptureStream]) announcing the rate the HAL actually
+ * granted — AudioRecord coerces unsupported rates, so echoing the requested
+ * rate would mislabel the WAV header. The header is scanned off in the
+ * constructor (the shell side writes it, or closes the pipe, within a few
+ * seconds); a first line that is NOT the header (an older dex still loaded)
+ * is pushed back byte-exact so no audio is ever consumed by the scan.
  */
 private class ShizukuCaptureStream(
     pcmPfd: ParcelFileDescriptor,
     private val controlWrite: OutputStream,
 ) : CaptureStream {
 
-    private val pcmInput = ParcelFileDescriptor.AutoCloseInputStream(pcmPfd)
-    private val stopped = AtomicReference<Boolean>(false)
+    private class HeaderScan(val grantedRateHz: Int, val prefix: ByteArray)
 
-    override val pcm: InputStream get() = pcmInput
-    override val grantedSampleRateHz: Int = 0 // announced inline by the dex process
+    private val rawInput = ParcelFileDescriptor.AutoCloseInputStream(pcmPfd)
+    private val scan: HeaderScan = scanHeader(rawInput)
+
+    override val pcm: InputStream = PrefixInputStream(scan.prefix, rawInput)
+    override val grantedSampleRateHz: Int get() = scan.grantedRateHz
 
     override fun stop() {
         if (stopped.compareAndSet(false, true)) {
@@ -357,6 +370,80 @@ private class ShizukuCaptureStream(
 
     override fun close() {
         stop()
-        runCatching { pcmInput.close() }
+        runCatching { pcm.close() }
+    }
+
+    /** Reads bytes until the first newline; keeps everything read byte-safe. */
+    private fun scanHeader(input: InputStream): HeaderScan {
+        val head = ArrayList<Byte>(32)
+        try {
+            while (true) {
+                val b = input.read()
+                if (b < 0) break // EOF — no header (old dex or dead process)
+                if (b == '\n'.code) {
+                    val line = ByteArray(head.size) { head[it].toByte() }
+                    val text = String(line, Charsets.UTF_8)
+                    return if (text.startsWith(CaptureProtocol.RATE_LINE_PREFIX)) {
+                        HeaderScan(
+                            grantedRateHz = text
+                                .substringAfter(CaptureProtocol.RATE_LINE_PREFIX)
+                                .trim()
+                                .toIntOrNull() ?: 0,
+                            prefix = ByteArray(0),
+                        )
+                    } else {
+                        // Not a header (pre-v0.3.10 dex) — push the line back.
+                        HeaderScan(grantedRateHz = 0, prefix = line + '\n'.code.toByte())
+                    }
+                }
+                head.add(b.toByte())
+                if (head.size > MAX_HEADER_BYTES) break // runaway — treat as PCM
+            }
+        } catch (_: Throwable) {
+            // pipe torn down — no header
+        }
+        return HeaderScan(
+            grantedRateHz = 0,
+            prefix = ByteArray(head.size) { head[it].toByte() },
+        )
+    }
+
+    /** Serves the scanned prefix bytes first, then the raw pipe. */
+    private class PrefixInputStream(
+        prefix: ByteArray,
+        private val delegate: InputStream,
+    ) : InputStream() {
+        private var prefixPos = 0
+        private val remaining = prefix
+
+        override fun read(): Int {
+            if (prefixPos < remaining.size) {
+                val b = remaining[prefixPos].toInt() and 0xFF
+                prefixPos++
+                return b
+            }
+            return delegate.read()
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (prefixPos < remaining.size) {
+                val n = minOf(len, remaining.size - prefixPos)
+                System.arraycopy(remaining, prefixPos, b, off, n)
+                prefixPos += n
+                return n
+            }
+            return delegate.read(b, off, len)
+        }
+
+        override fun close() {
+            delegate.close()
+        }
+    }
+
+    private val stopped = AtomicReference<Boolean>(false)
+
+    private companion object {
+        /** The header is one short line — anything longer is PCM, never a header. */
+        const val MAX_HEADER_BYTES = 64
     }
 }
