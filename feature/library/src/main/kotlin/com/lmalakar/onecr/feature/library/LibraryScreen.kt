@@ -11,8 +11,9 @@ import androidx.compose.ui.Modifier
 import com.lmalakar.onecr.core.designsystem.component.EmptyState
 
 /**
- * M1 placeholder for the recordings library (implemented in M4 on top of the Room
- * schema, Media3 player and FTS search; capture itself lands in M3).
+ * M1 placeholder for the recordings library (implemented in M4 on top of the
+ * Room schema, Media3 player and FTS search). Call capture itself is live
+ * since M3 — the copy below says so instead of promising it.
  */
 @Composable
 fun LibraryScreen(modifier: Modifier = Modifier) {
@@ -21,7 +22,8 @@ fun LibraryScreen(modifier: Modifier = Modifier) {
         EmptyState(
             icon = Icons.Filled.PlayArrow,
             title = "No recordings yet",
-            description = "Capture arrives in M3 — everything stays on this device.",
+            description = "Captured calls are already being saved on this device — " +
+                "browsing, search and export land here with the library (M4).",
             modifier = Modifier.fillMaxSize(),
         )
     }
