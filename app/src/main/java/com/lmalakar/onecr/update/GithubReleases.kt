@@ -1,5 +1,7 @@
 package com.lmalakar.onecr.update
 
+import com.lmalakar.onecr.ui.update.MarkdownParser
+
 /**
  * One GitHub release, reduced to what the updater needs (v0.3.3).
  * Everything here comes from `GET /repos/L-Malakar/oneCR/releases/latest`.
@@ -61,6 +63,15 @@ object GithubReleases {
      */
     const val WEB_LIST_URL = "https://github.com/$REPO/releases"
 
+    /**
+     * v0.3.10: the releases ATOM feed — quota-free like the web pages and
+     * richer than both: every entry carries the tag, the publish date and the
+     * full rendered release body. When the REST API is rate-limited (the old
+     * "Couldn't reach GitHub" era), the tag resolves here AND the notes come
+     * along — "What's new" is no longer empty on throttled networks.
+     */
+    const val ATOM_URL = "https://github.com/$REPO/releases.atom"
+
     fun expandedAssetsUrl(tag: String): String =
         "https://github.com/$REPO/releases/expanded_assets/$tag"
 
@@ -88,16 +99,35 @@ object GithubReleases {
         }
 
     /**
-     * v0.3.7 fallback, hardened in v0.3.8: resolve the latest release
-     * through the web pages — no API quota, CDN-fronted. The `releases/latest`
-     * page yields the tag; when that page cannot be parsed (or serves a
-     * "no releases" body), the plain `/releases` list page is tried too. The
-     * expanded-assets fragment yields the APK asset; when even that fails,
-     * the canonical asset name this project has always published
-     * (`oneCR-v<version>.apk`) is derived from the tag. Notes and date are
-     * not available on this path — they stay empty, never fabricated.
+     * v0.3.7 fallback, redesigned in v0.3.10: resolve the latest release
+     * through quota-free web sources — the ATOM feed first (tag + date +
+     * rendered notes in one request), then the `releases/latest` page and the
+     * plain `/releases` list page (tag only). The expanded-assets fragment
+     * yields the APK asset; when even that fails, the canonical asset name
+     * this project has always published (`oneCR-v<version>.apk`) is derived
+     * from the tag. On the page-only paths notes and date stay empty — never
+     * fabricated.
      */
     suspend fun latestViaWeb(fetch: suspend (url: String) -> String?): UpdateInfo? {
+        // 1) the ATOM feed — one request for tag, date and rendered notes.
+        val atomXml = fetch(ATOM_URL)
+        val newestEntry = atomXml?.let(::parseAtomFeed)?.firstOrNull { it.tag != null }
+        if (newestEntry != null) {
+            val tag = newestEntry.tag.orEmpty()
+            val version = tag.trim().removePrefix("v").removePrefix("V")
+            val apkUrl = fetch(expandedAssetsUrl(tag))
+                ?.let { parseApkUrlFromAssetsHtml(it) }
+                ?: "https://github.com/$REPO/releases/download/$tag/oneCR-v$version.apk"
+            return UpdateInfo(
+                versionName = version,
+                releaseNotes = MarkdownParser.htmlToMarkdown(newestEntry.contentHtml),
+                apkUrl = apkUrl,
+                releaseUrl = "https://github.com/$REPO/releases/tag/$tag",
+                publishedAt = newestEntry.updated,
+            )
+        }
+
+        // 2+3) the release pages — tag only (notes unavailable, stay empty).
         val tag = parseTagFromHtml(fetch(WEB_LATEST_URL).orEmpty())
             ?: parseTagFromHtml(fetch(WEB_LIST_URL).orEmpty())
             ?: return null
@@ -113,6 +143,59 @@ object GithubReleases {
             publishedAt = "",
         )
     }
+
+    /**
+     * One `<entry>` of the releases ATOM feed (v0.3.10). [tag] is stripped of
+     * any leading "v"; [contentHtml] is entity-escaped rendered HTML.
+     */
+    data class AtomEntry(
+        val tag: String?,
+        val title: String,
+        val updated: String,
+        val contentHtml: String,
+    )
+
+    /**
+     * Parses the releases ATOM feed without an XML dependency — the feed is
+     * regular enough for boundary scanning, and anything malformed yields an
+     * empty list instead of an exception (a failed fallback must not crash).
+     */
+    fun parseAtomFeed(xml: String): List<AtomEntry> = runCatching {
+        ENTRY_REGEX.findAll(xml).mapNotNull { match ->
+            val body = match.groupValues[1]
+            val href = LINK_HREF_REGEX.find(body)?.groupValues?.get(1) ?: return@mapNotNull null
+            val tag = href.substringAfter("releases/tag/", "").takeIf { it.isNotEmpty() }
+                ?: return@mapNotNull null
+            AtomEntry(
+                tag = tag.trim().removePrefix("v").removePrefix("V"),
+                title = unescapeXml(entryText(body, "title")),
+                updated = entryText(body, "updated"),
+                contentHtml = unescapeXml(CONTENT_REGEX.find(body)?.groupValues?.get(1).orEmpty()),
+            )
+        }.toList()
+    }.getOrDefault(emptyList())
+
+    private val ENTRY_REGEX = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
+    private val LINK_HREF_REGEX = Regex("""<link[^>]*href="([^"]+)"""")
+    private val TEXT_TAG_REGEX = Regex("<(\\w+)[^>]*>([^<]*)</\\1>")
+    private val CONTENT_REGEX = Regex("<content[^>]*>(.*)</content>", RegexOption.DOT_MATCHES_ALL)
+
+    /** Inner text of the first `<name>…</name>` element in an entry body. */
+    private fun entryText(body: String, name: String): String =
+        TEXT_TAG_REGEX.findAll(body)
+            .firstOrNull { it.groupValues[1] == name }
+            ?.groupValues?.get(2)
+            .orEmpty()
+
+    /** Reverses the entity escaping the feed applies to its text content. */
+    fun unescapeXml(text: String): String = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 
     /**
      * Extracts [UpdateInfo] from a `releases/latest` JSON body.
