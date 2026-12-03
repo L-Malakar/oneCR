@@ -49,6 +49,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lmalakar.onecr.core.designsystem.component.IconTile
+import com.lmalakar.onecr.core.designsystem.component.PillChip
 import com.lmalakar.onecr.core.model.AppInfo
 
 private const val PROJECT_URL = "https://github.com/L-Malakar/oneCR"
@@ -286,17 +288,8 @@ fun AboutScreen(
 
 @Composable
 private fun InfoChip(text: String) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
-    ) {
-        Text(
-            text = text,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
+    // v0.3.11: the shared pill — identical to the dashboard's version chips.
+    PillChip(text)
 }
 
 /** Opens an external page in the browser; a no-op if nothing can handle it. */
@@ -319,7 +312,7 @@ private fun AboutRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = !busy, onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (emphasized) {
             MaterialTheme.colorScheme.secondaryContainer
         } else {
@@ -331,11 +324,21 @@ private fun AboutRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.primary,
+            // v0.3.11: the tonal IconTile every other link row uses — the
+            // About page's bare 20 dp icon was the last holdout of the old
+            // pre-v0.2.6 row anatomy.
+            IconTile(
+                icon,
+                containerColor = if (emphasized) {
+                    MaterialTheme.colorScheme.secondary
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                iconColor = if (emphasized) {
+                    MaterialTheme.colorScheme.onSecondary
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                },
             )
             Column(
                 modifier = Modifier.weight(1f),
