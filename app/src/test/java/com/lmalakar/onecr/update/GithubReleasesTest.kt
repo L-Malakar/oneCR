@@ -405,6 +405,102 @@ class UpdateCheckerTest {
         })
         assertTrue(checker.check("0.3.10") is UpdateCheck.UpToDate)
     }
+
+    // ---- v0.3.11: the rollback catalog (parseAll + allViaWeb) ----
+
+    /**
+     * The full `/releases?per_page=100` body, newest first — three releases,
+     * one of them (0.3.8) deliberately asset-less so the parser must skip it.
+     */
+    private val allReleasesJson = """
+        [
+          {
+            "html_url": "https://github.com/L-Malakar/oneCR/releases/tag/0.3.11",
+            "tag_name": "v0.3.11",
+            "body": "Rollback note",
+            "published_at": "2026-12-03T10:00:00Z",
+            "assets": [
+              {"name": "oneCR-v0.3.11.apk",
+               "browser_download_url": "https://github.com/L-Malakar/oneCR/releases/download/0.3.11/oneCR-v0.3.11.apk"}
+            ]
+          },
+          {
+            "html_url": "https://github.com/L-Malakar/oneCR/releases/tag/0.3.10",
+            "tag_name": "v0.3.10",
+            "body": "Older note",
+            "published_at": "2026-12-02T10:00:00Z",
+            "assets": [
+              {"name": "oneCR-v0.3.10.apk",
+               "browser_download_url": "https://github.com/L-Malakar/oneCR/releases/download/0.3.10/oneCR-v0.3.10.apk"}
+            ]
+          },
+          {
+            "html_url": "https://github.com/L-Malakar/oneCR/releases/tag/0.3.8",
+            "tag_name": "v0.3.8",
+            "body": "No apk attached",
+            "published_at": "2026-11-30T10:00:00Z",
+            "assets": [
+              {"name": "SHA256SUMS-v0.3.8.txt",
+               "browser_download_url": "https://github.com/L-Malakar/oneCR/releases/download/0.3.8/SHA256SUMS-v0.3.8.txt"}
+            ]
+          }
+        ]
+    """.trimIndent()
+
+    @Test
+    fun `parseAll returns every installable release in order`() {
+        val all = GithubReleases.parseAll(allReleasesJson)
+        assertEquals(listOf("0.3.11", "0.3.10"), all.map { it.versionName })
+        assertEquals(
+            "https://github.com/L-Malakar/oneCR/releases/download/0.3.11/oneCR-v0.3.11.apk",
+            all.first().apkUrl,
+        )
+        assertEquals("Rollback note", all.first().releaseNotes)
+        assertEquals("2026-12-03T10:00:00Z", all.first().publishedAt)
+    }
+
+    @Test
+    fun `parseAll tolerates malformed bodies`() {
+        assertTrue(GithubReleases.parseAll("").isEmpty())
+        assertTrue(GithubReleases.parseAll("<html>rate limited</html>").isEmpty())
+        assertTrue(GithubReleases.parseAll("""{"message":"Not Found"}""").isEmpty())
+    }
+
+    @Test
+    fun `allViaWeb catalog comes from the atom feed`() = kotlinx.coroutines.runBlocking {
+        val fetched = GithubReleases.allViaWeb { url ->
+            if (url == GithubReleases.ATOM_URL) atomXml else null
+        }
+        // The feed carries the two newest releases (0.3.10, 0.3.9) — newest
+        // first, canonical APK URLs derived from the tags.
+        assertTrue(fetched.map { it.versionName }.contains("0.3.10"))
+        assertTrue(fetched.first().apkUrl.contains("releases/download/"))
+    }
+
+    @Test
+    fun `allViaWeb falls through to the releases page tags`() = kotlinx.coroutines.runBlocking {
+        val listPage = """
+            <html><body>
+            <a href="/L-Malakar/oneCR/releases/tag/v0.3.11">0.3.11</a>
+            <a href="/L-Malakar/oneCR/releases/tag/v0.3.10">0.3.10</a>
+            <a href="/L-Malakar/oneCR/releases/tag/v0.3.9">0.3.9</a>
+            </body></html>
+        """.trimIndent()
+        val fetched = GithubReleases.allViaWeb { url ->
+            if (url == GithubReleases.WEB_LIST_URL) listPage else null
+        }
+        assertEquals(listOf("0.3.11", "0.3.10", "0.3.9"), fetched.map { it.versionName })
+        assertEquals("", fetched.first().releaseNotes) // never fabricated
+        assertEquals(
+            "https://github.com/L-Malakar/oneCR/releases/download/v0.3.11/oneCR-v0.3.11.apk",
+            fetched.first().apkUrl,
+        )
+    }
+
+    @Test
+    fun `allViaWeb returns nothing when every source is dark`() = kotlinx.coroutines.runBlocking {
+        assertTrue(GithubReleases.allViaWeb { null }.isEmpty())
+    }
 }
 
 class MiniJsonTest {
