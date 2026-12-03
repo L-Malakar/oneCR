@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -116,7 +117,10 @@ fun NotificationCenterScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            // v0.3.10: slides over the shell edge to edge — the list ended
+            // under the system navigation buttons and the footer was cut off.
+            .navigationBarsPadding(),
     ) {
         // ---- Top bar (v0.2.4): themed title + back + "Mark read" ------------
         TopAppBar(
