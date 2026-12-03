@@ -59,12 +59,28 @@ class RecordingService : Service() {
 
                     is RecordingEngine.UiState.Finalizing -> updateNotification("Saving recording…")
                     is RecordingEngine.UiState.Idle -> onIdleState()
-                    is RecordingEngine.UiState.Failed -> if (sawRecording) stopSelf()
+                    is RecordingEngine.UiState.Failed ->
+                        // v0.3.10: stop even when no take had started — a session
+                        // that failed between startForeground and the first
+                        // Recording state used to park the foreground service on
+                        // "Preparing capture…" forever. Armed sessions still park
+                        // by design (isArmed guard below keeps them up).
+                        if (!isArmed()) stopSelf()
                 }
             }
         }
         armedJob = serviceScope.launch {
-            engine?.voipArmed?.collect { armed ->
+            // v0.3.10: react to TRANSITIONS, not to the StateFlow's replayed
+            // current value. The collector receives the CURRENT value on
+            // subscribe, and onCreate always saw armed=false for a shell
+            // session — so the old code called stopSelf() inside onCreate,
+            // tearing down the foreground contract before onStartCommand had
+            // even run startForeground (cellular recordings ran unprotected,
+            // VoIP arming died on Android 14).
+            var armed = engine?.voipArmed?.value ?: false
+            engine?.voipArmed?.collect { value ->
+                if (value == armed) return@collect
+                armed = value
                 if (armed && engine?.state?.value is RecordingEngine.UiState.Idle) {
                     updateNotification(ARMED_NOTICE)
                 }
@@ -121,7 +137,7 @@ class RecordingService : Service() {
     // ------------------------------------------------------------------
 
     private fun onIdleState() {
-        if (engine?.voipArmed?.value == true) {
+        if (isArmed()) {
             // Still armed: park on the armed notice, ready for the next call.
             sawRecording = false
             updateNotification(ARMED_NOTICE)
@@ -129,6 +145,9 @@ class RecordingService : Service() {
             stopSelf()
         }
     }
+
+    /** The VoIP arm flag at the moment of reading (null-safe). */
+    private fun isArmed(): Boolean = engine?.voipArmed?.value == true
 
     private fun startForegroundForShell(): Boolean = runCatching {
         val notification = buildNotification("Preparing capture…")
