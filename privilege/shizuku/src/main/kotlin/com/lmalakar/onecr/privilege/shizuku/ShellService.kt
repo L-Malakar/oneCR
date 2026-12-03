@@ -2,6 +2,7 @@ package com.lmalakar.onecr.privilege.shizuku
 
 import android.os.ParcelFileDescriptor
 import android.system.Os
+import com.lmalakar.onecr.privilege.api.CaptureProtocol
 import java.util.concurrent.TimeUnit
 
 /**
@@ -63,16 +64,59 @@ class ShellService : IShellService.Stub() {
     override fun openCaptureStream(spec: String, control: ParcelFileDescriptor): ParcelFileDescriptor {
         try {
             val pcmPipe = ParcelFileDescriptor.createPipe() // [0]=read, [1]=write
+            val pcmWrite = ParcelFileDescriptor.AutoCloseOutputStream(pcmPipe[1])
             val process = ProcessBuilder("sh", "-c", spec)
                 .redirectErrorStream(false)
                 .start()
 
-            // process stdout → pcm pipe write end (PCM bytes only; stderr is
-            // drained separately so the process never blocks on a full pipe).
+            // v0.3.10: the capture process announces the rate the HAL actually
+            // granted (`RATE|<hz>`) on stderr BEFORE its first PCM byte. The
+            // embedded-ADB path reads that line from its stderr buffer; the
+            // Shizuku pipe used to drain stderr to nowhere and the engine fell
+            // back to 16 kHz — mislabeling the WAV header and the journal
+            // duration whenever the HAL granted a different rate. The stderr
+            // pump now forwards the line as a small header on the PCM pipe,
+            // ahead of the audio; the app-side stream strips it again.
+            val rateReady = java.util.concurrent.CountDownLatch(1)
             Thread({
                 try {
+                    process.errorStream.use { err ->
+                        val buf = ByteArray(4_096)
+                        val head = StringBuilder()
+                        var announced = false
+                        while (true) {
+                            val n = err.read(buf)
+                            if (n <= 0) break // stderr EOF (or process exit)
+                            if (announced) continue // diagnostics — drain quietly
+                            head.append(String(buf, 0, n, Charsets.UTF_8))
+                            val idx = head.indexOf(CaptureProtocol.RATE_LINE_PREFIX)
+                            val nl = head.indexOf("\n", idx)
+                            if (idx >= 0 && nl > idx) {
+                                runCatching {
+                                    pcmWrite.write(head.substring(idx, nl + 1).toByteArray(Charsets.UTF_8))
+                                    pcmWrite.flush()
+                                }
+                                announced = true
+                            } else if (head.length > 65_536) {
+                                break // runaway stderr — never block forever
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // stderr gone — release the PCM pump either way
+                } finally {
+                    rateReady.countDown()
+                }
+            }, "onecr-stderr-rate").apply { isDaemon = true }.start()
+
+            // process stdout → pcm pipe write end (PCM bytes only, after the
+            // rate header; held back until the stderr pump had its chance so
+            // the header always precedes the audio).
+            Thread({
+                try {
+                    rateReady.await(RATE_HEADER_WAIT_MS, TimeUnit.MILLISECONDS)
                     process.inputStream.use { src ->
-                        ParcelFileDescriptor.AutoCloseOutputStream(pcmPipe[1]).use { dst ->
+                        pcmWrite.use { dst ->
                             src.copyTo(dst, PUMP_BUFFER_BYTES)
                         }
                     }
@@ -98,11 +142,6 @@ class ShellService : IShellService.Stub() {
                 }
             }, "onecr-control-pump").apply { isDaemon = true }.start()
 
-            // stderr → nowhere (drain so the process never blocks on a full pipe).
-            Thread({
-                runCatching { process.errorStream.use { it.readBytes() } }
-            }, "onecr-stderr-drain").apply { isDaemon = true }.start()
-
             return pcmPipe[0]
         } catch (t: Throwable) {
             runCatching { control.close() }
@@ -116,6 +155,10 @@ class ShellService : IShellService.Stub() {
     companion object {
         private const val EXEC_TIMEOUT_SECONDS = 10L
         private const val PUMP_BUFFER_BYTES = 16 * 1024
+
+        /** How long the PCM pump waits for the rate header before flowing. */
+        private const val RATE_HEADER_WAIT_MS = 4_000L
+
         const val EXIT_MARKER = "__onecr_exit__"
     }
 }
