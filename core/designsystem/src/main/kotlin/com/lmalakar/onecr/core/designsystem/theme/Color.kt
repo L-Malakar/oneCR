@@ -73,6 +73,12 @@ val SlateSecondaryContainer = Color(0xFF233047)
  *  near-black and invisible on navy wherever onSecondary sat on it. */
 val SlateSecondaryDark = Color(0xFFB6C2D9)
 
+/**
+ * The one sanctioned direct-use accent: the brand amber on the notification
+ * bell + unread badge (v0.2.6). Deliberately NOT part of either scheme — it
+ * is a brand spot color like the logo, identical in light and dark, where
+ * amber on both palettes keeps contrast.
+ */
 val AmberAccent = Color(0xFFF59E0B)
 
 // ---- Light -----------------------------------------------------------------
