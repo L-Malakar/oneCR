@@ -41,6 +41,19 @@ sealed interface DownloadState {
 }
 
 /**
+ * v0.3.11: state of the rollback catalog — the list of published releases
+ * the Settings rollback sheet offers. [Failed.noAnswer] splits the two real
+ * failures the same way the update check does: GitHub never answered vs.
+ * GitHub answered but published nothing installable.
+ */
+sealed interface RollbackCatalog {
+    data object Idle : RollbackCatalog
+    data object Loading : RollbackCatalog
+    data class Loaded(val releases: List<UpdateInfo>) : RollbackCatalog
+    data class Failed(val noAnswer: Boolean) : RollbackCatalog
+}
+
+/**
  * The in-app updater (v0.3.3), one place for the whole flow:
  *
  *  1. on every app open [checkOnLaunch] asks GitHub for `releases/latest`;
@@ -88,6 +101,19 @@ class UpdateCoordinator(
      */
     private val _canInstall = MutableStateFlow(false)
     val canInstall: StateFlow<Boolean> = _canInstall.asStateFlow()
+
+    // ---- v0.3.11: rollback -------------------------------------------------
+
+    private val _rollbackCatalog = MutableStateFlow<RollbackCatalog>(RollbackCatalog.Idle)
+    /** Every published release, fetched on demand for the rollback sheet. */
+    val rollbackCatalog: StateFlow<RollbackCatalog> = _rollbackCatalog.asStateFlow()
+
+    private val _rollbackTarget = MutableStateFlow<UpdateInfo?>(null)
+    /** The release the user confirmed to roll back to, while it downloads. */
+    val rollbackTarget: StateFlow<UpdateInfo?> = _rollbackTarget.asStateFlow()
+
+    @Volatile
+    private var releasesInFlight = false
 
     /** Re-reads the grant state; called on resume and after the request. */
     fun refreshInstallGrant() {
@@ -240,9 +266,22 @@ class UpdateCoordinator(
     fun downloadedFile(): File? = (_download.value as? DownloadState.Done)?.filePath?.let(::File)
 
     /**
+     * Atomically claims the download slot unless one is already running
+     * (v0.3.9's CAS, extracted so the rollback flow shares the guard).
+     */
+    private fun claimDownload(): Boolean {
+        while (true) {
+            val current = _download.value
+            if (current is DownloadState.Running) return false
+            if (_download.compareAndSet(current, DownloadState.Running(0, null))) return true
+        }
+    }
+
+    /**
      * The Update button, end to end: re-open the installer when the APK is
      * already on disk, ask for the "Install unknown apps" grant when missing,
-     * and otherwise start the download.
+     * and otherwise start the download. A finished rollback APK is relaunchable
+     * the same way — the Done file is always the most recent download.
      */
     fun onUpdatePressed() {
         when {
@@ -254,17 +293,13 @@ class UpdateCoordinator(
 
     fun startDownload() {
         val info = _available.value ?: return
-        // Claim the download state SYNCHRONOUSLY via CAS: the old
-        // check-then-launch let a fast double-tap (or a resumed auto-start
-        // overlapping a tap) run two downloads into the same target file
-        // and hand a corrupt APK to the installer (v0.3.9).
-        while (true) {
-            val current = _download.value
-            if (current is DownloadState.Running) return // already downloading
-            if (_download.compareAndSet(current, DownloadState.Running(0, null))) break
-        }
-        scope.launch {
-            downloadApk(info)
+        // The update flow takes over the download slot: a stale rollback
+        // target from an earlier attempt must not keep claiming progress UI.
+        _rollbackTarget.value = null
+        if (claimDownload()) {
+            scope.launch {
+                downloadApk(info)
+            }
         }
     }
 
@@ -356,6 +391,83 @@ class UpdateCoordinator(
     fun retryDownload() {
         _download.value = DownloadState.Idle
         startDownload()
+    }
+
+    // ------------------------------------------------------------------
+    // 7 — rollback (v0.3.11)
+    // ------------------------------------------------------------------
+
+    /**
+     * Loads every published release for the Settings rollback sheet. One
+     * request against the REST list (up to 100 releases), falling through to
+     * the quota-free ATOM feed and the plain releases page when the API is
+     * rate-limited — the same degradation ladder the update check uses.
+     * Cached: a sheet re-open reuses the list until [force] asks for a refresh.
+     */
+    fun loadReleases(force: Boolean = false) {
+        if (releasesInFlight) return
+        val existing = _rollbackCatalog.value
+        if (!force && existing is RollbackCatalog.Loaded) return
+        if (existing is RollbackCatalog.Loading) return
+        releasesInFlight = true
+        _rollbackCatalog.value = RollbackCatalog.Loading
+        scope.launch {
+            try {
+                _rollbackCatalog.value = fetchAllReleases()
+            } finally {
+                releasesInFlight = false
+            }
+        }
+    }
+
+    private suspend fun fetchAllReleases(): RollbackCatalog = withContext(Dispatchers.IO) {
+        var sawAnswer = false
+        val tracked: suspend (String) -> String? = { url ->
+            runCatching { fetch(url) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+                ?.also { sawAnswer = true }
+        }
+        val fromApi = tracked(GithubReleases.ALL_LIST_URL)
+            ?.let { GithubReleases.parseAll(it) }
+            .orEmpty()
+        val releases = if (fromApi.isNotEmpty()) fromApi else GithubReleases.allViaWeb(tracked)
+        when {
+            releases.isNotEmpty() -> RollbackCatalog.Loaded(releases)
+            sawAnswer -> RollbackCatalog.Failed(noAnswer = false)
+            else -> RollbackCatalog.Failed(noAnswer = true)
+        }
+    }
+
+    /**
+     * Downloads the confirmed release and hands the APK to the system
+     * installer — the identical pipeline the updater uses ([claimDownload]
+     * keeps a rollback and an update from downloading at the same time; the
+     * update path clears the rollback target, this one sets it, so progress
+     * always renders in the sheet that started it). Android may still refuse
+     * a downgrade at install time; the sheet's warning dialogs explain that
+     * before the user gets here.
+     */
+    fun beginRollback(info: UpdateInfo) {
+        // A running download owns the slot — a second confirmation tap (or a
+        // different version picked mid-download) must not hijack it.
+        if (_download.value is DownloadState.Running) return
+        _rollbackTarget.value = info
+        if (claimDownload()) {
+            scope.launch {
+                downloadApk(info)
+            }
+        }
+    }
+
+    /** Retries the failed rollback download with the same target release. */
+    fun retryRollback() {
+        val target = _rollbackTarget.value ?: return
+        if (_download.value is DownloadState.Running) return
+        _download.value = DownloadState.Idle
+        scope.launch {
+            downloadApk(target)
+        }
     }
 
     private fun updateDir(): File = File(appContext.filesDir, "updates")
