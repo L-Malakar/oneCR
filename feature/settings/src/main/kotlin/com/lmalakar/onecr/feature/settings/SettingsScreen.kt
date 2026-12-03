@@ -39,8 +39,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneInTalk
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -87,6 +90,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lmalakar.onecr.core.designsystem.component.IconTile
+import com.lmalakar.onecr.core.designsystem.component.PillChip
 import com.lmalakar.onecr.core.designsystem.component.SectionHeader
 import com.lmalakar.onecr.core.designsystem.motion.LocalMotionEnabled
 import com.lmalakar.onecr.core.designsystem.motion.MOTION_ENTER_MS
@@ -162,6 +167,14 @@ fun SettingsScreen(
     onDisarmVoip: () -> Unit,
     onClearEventLog: () -> Unit,
     onRerunOnboarding: () -> Unit,
+    // v0.3.11: the rollback area — catalog + progress live in :app's
+    // UpdateCoordinator and arrive here as mapped UI models.
+    rollbackCatalog: RollbackCatalogUi,
+    rollbackProgress: RollbackProgressUi?,
+    onLoadRollbackVersions: (force: Boolean) -> Unit,
+    onRollbackTo: (RollbackVersionUi) -> Unit,
+    onRetryRollback: () -> Unit,
+    currentVersion: String,
     modifier: Modifier = Modifier,
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
@@ -227,6 +240,12 @@ fun SettingsScreen(
                 onRerunOnboarding = onRerunOnboarding,
                 onOpenPermissions = { page = SettingsPage.PERMISSIONS },
                 onOpenEventLog = { page = SettingsPage.EVENT_LOG },
+                rollbackCatalog = rollbackCatalog,
+                rollbackProgress = rollbackProgress,
+                onLoadRollbackVersions = onLoadRollbackVersions,
+                onRollbackTo = onRollbackTo,
+                onRetryRollback = onRetryRollback,
+                currentVersion = currentVersion,
                 scrollState = rootScrollState,
                 modifier = modifier,
             )
@@ -280,6 +299,12 @@ private fun RootSettings(
     onRerunOnboarding: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenEventLog: () -> Unit,
+    rollbackCatalog: RollbackCatalogUi,
+    rollbackProgress: RollbackProgressUi?,
+    onLoadRollbackVersions: (force: Boolean) -> Unit,
+    onRollbackTo: (RollbackVersionUi) -> Unit,
+    onRetryRollback: () -> Unit,
+    currentVersion: String,
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
 ) {
@@ -289,6 +314,9 @@ private fun RootSettings(
     val permissionSnapshot by permissions.collectAsState()
     val verifyScope = rememberCoroutineScope()
     var verifyResult by remember { mutableStateOf<ShellCommandResult?>(null) }
+    // v0.3.11: the rollback sheet opens from the Version section at the end
+    // of the list; the sheet itself self-loads the release catalog.
+    var showRollbackSheet by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -498,16 +526,18 @@ private fun RootSettings(
         SettingsLink(
             icon = Icons.Filled.Notifications,
             title = "Permission center",
+            // v0.3.11: counts derive from the snapshot — a sixth grant can
+            // never leave this row saying "5" again.
             detail = if (permissionSnapshot.allGranted) {
-                "All 5 grants in place"
+                "All ${permissionSnapshot.grantTotal} grants in place"
             } else {
-                "${5 - permissionSnapshot.missingCount} of 5 granted"
+                "${permissionSnapshot.grantedCount} of ${permissionSnapshot.grantTotal} granted"
             },
             onClick = onOpenPermissions,
         )
 
         SettingsLink(
-            icon = Icons.Filled.List,
+            icon = Icons.AutoMirrored.Filled.List,
             title = "Event log",
             detail = "${events.size} events · local only",
             onClick = onOpenEventLog,
@@ -515,31 +545,47 @@ private fun RootSettings(
 
         SectionHeader("Coming next")
         FutureCard(
-            icon = Icons.Filled.Star,
-            title = "Recorder",
-            detail = "WAV writer + recording journal landed in v0.3.4",
-            milestone = "M3",
+            icon = Icons.Filled.PlayArrow,
+            title = "Recordings library",
+            detail = "Player, tags, full-text search, export",
+            milestone = "M4",
         )
         FutureCard(
-            icon = Icons.Filled.Clear,
-            title = "Storage and export",
-            detail = "Retention, export, storage stats",
-            milestone = "M4",
+            icon = Icons.Filled.Star,
+            title = "On-device AI",
+            detail = "Whisper transcription + llama.cpp summaries, fully offline",
+            milestone = "M5",
+        )
+
+        // v0.3.11: the rollback area — the last stop on the page. Opens the
+        // bottom sheet that lists every GitHub release, warns twice about a
+        // downgrade, then reuses the updater's download-and-install pipeline.
+        SectionHeader("Version")
+        SettingsLink(
+            icon = Icons.Filled.History,
+            title = "Roll back oneCR",
+            detail = "Install any published release · current v$currentVersion",
+            onClick = { showRollbackSheet = true },
+        )
+    }
+
+    if (showRollbackSheet) {
+        RollbackSheet(
+            catalog = rollbackCatalog,
+            progress = rollbackProgress,
+            currentVersion = currentVersion,
+            onLoadVersions = onLoadRollbackVersions,
+            onRollbackTo = onRollbackTo,
+            onRetryDownload = onRetryRollback,
+            onDismiss = { showRollbackSheet = false },
         )
     }
 }
 
 // ---------------------------------------------------------------------
-// Battery — protects the 24×7 watcher (v0.2.6)
+// Capture — the M3 diagnostics card
 // ---------------------------------------------------------------------
 
-/**
- * The companion card to the "Watching for calls" fix: many OEM ROMs pause
- * background apps unless they are exempt from battery optimization. Exempting
- * oneCR is what keeps the watcher (and its notification) alive when the app
- * itself is closed. The state is re-read on every recomposition, so coming
- * back from the system dialog updates the card instantly.
- */
 /**
  * The capture diagnostics card (M3, v0.3.6): the auto-record switch, the live
  * recorder state and the audio-source probe — which privileged sources really
@@ -811,6 +857,13 @@ private fun CaptureCard(
     }
 }
 
+/**
+ * The battery-exemption card (v0.2.6): many OEM ROMs pause background apps
+ * unless they are exempt from battery optimization. Exempting oneCR is what
+ * keeps the watcher (and its notification) alive when the app itself is
+ * closed. The state is re-read on every recomposition, so coming back from
+ * the system dialog updates the card instantly.
+ */
 @Composable
 private fun BatteryCard() {
     val context = LocalContext.current
@@ -898,29 +951,8 @@ private fun BatteryCard() {
 // Reusable pieces
 // ---------------------------------------------------------------------
 
-/** Rounded tonal icon container leading modern cards (v0.2.6). */
-@Composable
-private fun IconTile(
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
-    iconColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-) {
-    Box(
-        modifier = modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(containerColor),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            modifier = Modifier.size(20.dp),
-            tint = iconColor,
-        )
-    }
-}
+// IconTile lives in core/designsystem since v0.3.11 — shared with the
+// permission center's status rows instead of a private copy per screen.
 
 @Composable
 private fun SettingsLink(
@@ -943,7 +975,12 @@ private fun SettingsLink(
         ) {
             IconTile(icon)
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
+                // v0.3.11: SemiBold — every other card title in the app is.
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Text(
                     detail,
                     style = MaterialTheme.typography.bodySmall,
@@ -983,24 +1020,19 @@ private fun FutureCard(
                 iconColor = MaterialTheme.colorScheme.onSecondaryContainer,
             )
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
+                // v0.3.11: SemiBold — matching the SettingsLink titles.
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Text(
                     detail,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-            ) {
-                Text(
-                    text = milestone,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
+            PillChip(milestone)
         }
     }
 }
