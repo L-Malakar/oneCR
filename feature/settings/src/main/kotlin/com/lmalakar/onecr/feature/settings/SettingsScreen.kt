@@ -168,12 +168,16 @@ fun SettingsScreen(
     onClearEventLog: () -> Unit,
     onRerunOnboarding: () -> Unit,
     // v0.3.11: the rollback area — catalog + progress live in :app's
-    // UpdateCoordinator and arrive here as mapped UI models.
+    // UpdateCoordinator and arrive here as mapped UI models. v0.3.12 adds
+    // the blocked-install card and its two callbacks.
     rollbackCatalog: RollbackCatalogUi,
     rollbackProgress: RollbackProgressUi?,
+    rollbackBlocked: RollbackBlockedUi?,
     onLoadRollbackVersions: (force: Boolean) -> Unit,
     onRollbackTo: (RollbackVersionUi) -> Unit,
     onRetryRollback: () -> Unit,
+    onOpenRollbackInstaller: () -> Unit,
+    onUninstallForRollback: () -> Unit,
     currentVersion: String,
     modifier: Modifier = Modifier,
 ) {
@@ -242,9 +246,12 @@ fun SettingsScreen(
                 onOpenEventLog = { page = SettingsPage.EVENT_LOG },
                 rollbackCatalog = rollbackCatalog,
                 rollbackProgress = rollbackProgress,
+                rollbackBlocked = rollbackBlocked,
                 onLoadRollbackVersions = onLoadRollbackVersions,
                 onRollbackTo = onRollbackTo,
                 onRetryRollback = onRetryRollback,
+                onOpenRollbackInstaller = onOpenRollbackInstaller,
+                onUninstallForRollback = onUninstallForRollback,
                 currentVersion = currentVersion,
                 scrollState = rootScrollState,
                 modifier = modifier,
@@ -301,9 +308,12 @@ private fun RootSettings(
     onOpenEventLog: () -> Unit,
     rollbackCatalog: RollbackCatalogUi,
     rollbackProgress: RollbackProgressUi?,
+    rollbackBlocked: RollbackBlockedUi?,
     onLoadRollbackVersions: (force: Boolean) -> Unit,
     onRollbackTo: (RollbackVersionUi) -> Unit,
     onRetryRollback: () -> Unit,
+    onOpenRollbackInstaller: () -> Unit,
+    onUninstallForRollback: () -> Unit,
     currentVersion: String,
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
@@ -559,7 +569,8 @@ private fun RootSettings(
 
         // v0.3.11: the rollback area — the last stop on the page. Opens the
         // bottom sheet that lists every GitHub release, warns twice about a
-        // downgrade, then reuses the updater's download-and-install pipeline.
+        // downgrade, then downloads through the system DownloadManager and
+        // walks a blocked install through the uninstall route (v0.3.12).
         SectionHeader("Version")
         SettingsLink(
             icon = Icons.Filled.History,
@@ -573,10 +584,13 @@ private fun RootSettings(
         RollbackSheet(
             catalog = rollbackCatalog,
             progress = rollbackProgress,
+            blocked = rollbackBlocked,
             currentVersion = currentVersion,
             onLoadVersions = onLoadRollbackVersions,
             onRollbackTo = onRollbackTo,
             onRetryDownload = onRetryRollback,
+            onOpenInstaller = onOpenRollbackInstaller,
+            onUninstall = onUninstallForRollback,
             onDismiss = { showRollbackSheet = false },
         )
     }
