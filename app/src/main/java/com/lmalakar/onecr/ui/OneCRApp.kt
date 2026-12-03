@@ -72,6 +72,9 @@ import com.lmalakar.onecr.feature.library.LibraryScreen
 import com.lmalakar.onecr.feature.onboarding.FoundPairingService
 import com.lmalakar.onecr.feature.onboarding.OnboardingScreen
 import com.lmalakar.onecr.feature.settings.AboutScreen
+import com.lmalakar.onecr.feature.settings.RollbackCatalogUi
+import com.lmalakar.onecr.feature.settings.RollbackProgressUi
+import com.lmalakar.onecr.feature.settings.RollbackVersionUi
 import com.lmalakar.onecr.feature.settings.SettingsScreen
 import com.lmalakar.onecr.privilege.api.PrivilegeAction
 import com.lmalakar.onecr.privilege.api.PrivilegeMode
@@ -81,8 +84,12 @@ import com.lmalakar.onecr.ui.dashboard.DashboardScreen
 import com.lmalakar.onecr.ui.notifications.NotificationCenterScreen
 import com.lmalakar.onecr.ui.update.UpdateScreen
 import com.lmalakar.onecr.feature.settings.UpdateCheckUi
+import com.lmalakar.onecr.update.GithubReleases
+import com.lmalakar.onecr.update.DownloadState
 import com.lmalakar.onecr.update.ManualCheck
+import com.lmalakar.onecr.update.RollbackCatalog
 import com.lmalakar.onecr.update.UpdateCheck
+import com.lmalakar.onecr.update.UpdateInfo
 
 /** Model imports kept off the hot path; icons come from material-icons-core. */
 private enum class TopLevelTab(val label: String, val icon: ImageVector) {
@@ -159,6 +166,33 @@ fun OneCRApp(container: AppContainer) {
     // updates the moment the user returns from the grant screen instead of
     // sticking until an unrelated recomposition.
     val canInstallApks by container.updateCoordinator.canInstall.collectAsState()
+
+    // v0.3.11: the rollback catalog + the confirmed rollback target, mapped
+    // onto the feature module's UI models for the Settings rollback sheet.
+    val rollbackCatalogRaw by container.updateCoordinator.rollbackCatalog.collectAsState()
+    val rollbackTarget by container.updateCoordinator.rollbackTarget.collectAsState()
+    val updateDownloadState by container.updateCoordinator.download.collectAsState()
+
+    // Mapped onto the feature module's plain UI models — :feature:settings
+    // cannot see the coordinator types (no reverse :app dependency).
+    val rollbackCatalogUi = when (val rc = rollbackCatalogRaw) {
+        RollbackCatalog.Idle -> RollbackCatalogUi.Idle
+        RollbackCatalog.Loading -> RollbackCatalogUi.Loading
+        is RollbackCatalog.Loaded -> RollbackCatalogUi.Loaded(
+            rc.releases.map { info -> info.toRollbackUi(container.appInfo.versionName) },
+        )
+        is RollbackCatalog.Failed -> RollbackCatalogUi.Failed(noAnswer = rc.noAnswer)
+    }
+    val rollbackProgressUi = rollbackTarget?.let {
+        RollbackProgressUi(
+            running = updateDownloadState is DownloadState.Running,
+            bytes = (updateDownloadState as? DownloadState.Running)?.bytes ?: 0L,
+            totalBytes = (updateDownloadState as? DownloadState.Running)?.totalBytes,
+            done = updateDownloadState is DownloadState.Done,
+            failed = updateDownloadState is DownloadState.Failed,
+            message = (updateDownloadState as? DownloadState.Failed)?.message.orEmpty(),
+        )
+    }
 
     // v0.3.7: the VoIP arm state drives the Settings capture card.
     val voipArmed by container.recorder.voipArmed.collectAsState()
@@ -430,6 +464,16 @@ fun OneCRApp(container: AppContainer) {
                             onboardingIsRerun = true
                             showOnboarding = true
                         },
+                        rollbackCatalog = rollbackCatalogUi,
+                        rollbackProgress = rollbackProgressUi,
+                        onLoadRollbackVersions = { force ->
+                            container.updateCoordinator.loadReleases(force)
+                        },
+                        onRollbackTo = { version ->
+                            container.updateCoordinator.beginRollback(version.toUpdateInfo())
+                        },
+                        onRetryRollback = container.updateCoordinator::retryRollback,
+                        currentVersion = container.appInfo.versionName,
                         modifier = Modifier.padding(innerPadding),
                     )
             }
@@ -533,7 +577,6 @@ fun OneCRApp(container: AppContainer) {
     // Compose draws later siblings on top, and an update outranks whatever
     // screen is showing — including the wizard.
     val updatePageVisible by container.updateCoordinator.pageVisible.collectAsState()
-    val updateDownload by container.updateCoordinator.download.collectAsState()
     val motionUpdate = LocalMotionEnabled.current
     updateInfo?.let { info ->
         AnimatedVisibility(
@@ -552,7 +595,7 @@ fun OneCRApp(container: AppContainer) {
             UpdateScreen(
                 info = info,
                 currentVersion = container.appInfo.versionName,
-                downloadState = updateDownload,
+                downloadState = updateDownloadState,
                 canInstallApks = canInstallApks,
                 logoRes = R.drawable.ic_brand_logo,
                 onUpdate = { container.updateCoordinator.onUpdatePressed() },
@@ -573,3 +616,27 @@ fun OneCRApp(container: AppContainer) {
         }
     }
 }
+
+// -------------------------------------------------------------------------
+// v0.3.11 — rollback mapping helpers. The feature module's UI models carry
+// enough state to reconstruct exactly what the download pipeline needs
+// (apkUrl is the load-bearing field; notes are re-fetched only by the
+// update page, which never renders rollback targets).
+// -------------------------------------------------------------------------
+
+private fun UpdateInfo.toRollbackUi(currentVersion: String) = RollbackVersionUi(
+    version = versionName,
+    publishedAt = publishedAt,
+    releaseUrl = releaseUrl,
+    apkUrl = apkUrl,
+    isCurrent = versionName == currentVersion,
+    isNewer = GithubReleases.isNewer(currentVersion, versionName),
+)
+
+private fun RollbackVersionUi.toUpdateInfo() = UpdateInfo(
+    versionName = version,
+    releaseNotes = "",
+    apkUrl = apkUrl,
+    releaseUrl = releaseUrl,
+    publishedAt = publishedAt,
+)
