@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,6 +48,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lmalakar.onecr.core.designsystem.component.EmptyState
+import com.lmalakar.onecr.core.designsystem.component.IconTile
+import com.lmalakar.onecr.core.designsystem.component.KindChip
 import com.lmalakar.onecr.core.designsystem.component.SectionHeader
 import com.lmalakar.onecr.notify.NotificationItem
 import com.lmalakar.onecr.notify.NotificationModel
@@ -229,7 +229,7 @@ private fun ActionCard(item: NotificationItem, onAction: (() -> Unit)?) {
     val isError = item.severity == NotificationSeverity.ERROR
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (isError) {
             MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
         } else {
@@ -241,27 +241,20 @@ private fun ActionCard(item: NotificationItem, onAction: (() -> Unit)?) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (isError) {
+            // v0.3.11: the shared IconTile — the private 38 dp clone is gone.
+            IconTile(
+                iconFor(item),
+                containerColor = if (isError) {
                     MaterialTheme.colorScheme.errorContainer
                 } else {
                     MaterialTheme.colorScheme.secondaryContainer
                 },
-            ) {
-                Icon(
-                    imageVector = iconFor(item),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .padding(9.dp)
-                        .size(20.dp),
-                    tint = if (isError) {
-                        MaterialTheme.colorScheme.onErrorContainer
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                )
-            }
+                iconColor = if (isError) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+            )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = item.title,
@@ -319,40 +312,8 @@ private fun LogRow(entry: NotificationItem) {
     }
 }
 
-@Composable
-private fun KindChip(kind: String) {
-    val label = when (kind) {
-        "call" -> "call"
-        "voip" -> "voip"
-        "privilege" -> "bridge"
-        "service" -> "service"
-        "error" -> "error"
-        else -> kind
-    }
-    val isError = kind == "error"
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = if (isError) {
-            MaterialTheme.colorScheme.errorContainer
-        } else {
-            MaterialTheme.colorScheme.secondaryContainer
-        },
-    ) {
-        Text(
-            label,
-            modifier = Modifier
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-                .width(44.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isError) {
-                MaterialTheme.colorScheme.onErrorContainer
-            } else {
-                MaterialTheme.colorScheme.onSecondaryContainer
-            },
-            fontWeight = FontWeight.Bold,
-        )
-    }
-}
+// v0.3.11: the kind badge is the shared KindChip from core/designsystem —
+// same pill, same mapping, one definition for dashboard, event log and here.
 
 // ---------------------------------------------------------------------
 // Helpers
