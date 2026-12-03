@@ -31,6 +31,15 @@ object CaptureProtocol {
     /** The single control word the app writes to the capture process's stdin. */
     const val STOP_LINE = "stop"
 
+    /**
+     * v0.3.10: the capture process announces the rate the HAL actually
+     * granted as ``RATE|<hz>'' on stderr; the Shizuku pipe forwards that
+     * line as a small header ahead of the PCM, which the app-side stream
+     * strips back off. (The embedded-ADB path reads it from its stderr
+     * buffer directly.)
+     */
+    const val RATE_LINE_PREFIX = "RATE|"
+
     private const val APP_PROCESS = "app_process"
 
     /**
