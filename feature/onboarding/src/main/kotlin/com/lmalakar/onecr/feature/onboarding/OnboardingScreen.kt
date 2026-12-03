@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,9 +39,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -76,6 +77,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lmalakar.onecr.core.designsystem.component.IconTile
 import com.lmalakar.onecr.core.designsystem.motion.LocalMotionEnabled
 import com.lmalakar.onecr.core.designsystem.motion.MOTION_ENTER_MS
 import com.lmalakar.onecr.core.designsystem.motion.MOTION_EXIT_MS
@@ -226,19 +228,9 @@ fun OnboardingScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                ) {
-                    Icon(
-                        imageVector = stepIcon(step),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .size(22.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
+                // v0.3.11: the shared IconTile — the wizard's private 38 dp
+                // clone with its own padding math is gone.
+                IconTile(stepIcon(step))
                 Column {
                     Text(
                         "Set up oneCR",
@@ -335,12 +327,16 @@ fun OnboardingScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        // ---- Fixed bottom bar: Back / Next / Finish never move (v0.2.4) ----
+        // ---- Fixed bottom bar: Back / Next / Finish never move (v0.2.4).
+        // v0.3.11: imePadding lifts it above the keyboard — edge-to-edge
+        // disabled adjustResize, and without this the wizard's pairing text
+        // fields and the Next button sat under the IME.
         Surface(color = MaterialTheme.colorScheme.surface) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -388,7 +384,7 @@ private fun WelcomeStep() {
         subtitle = "Local-first, privacy-focused call recording for Android.",
     ) {
         Bullet("Recording, transcription and summaries happen 100% on this phone — no cloud, no account, no telemetry.")
-        Bullet("This release sets up call detection and the embedded ADB privilege bridge — no extra app needed. Recording itself arrives in v0.3.x.")
+        Bullet("This release sets up call detection and the embedded ADB privilege bridge — no extra app needed. Call recording is already live; cellular capture rides the bridge you configure here.")
         Bullet("Detection is local. Numbers shown in the app are read from your call log, which never leaves the device.")
     }
 }
@@ -494,8 +490,8 @@ private fun BridgeStep(
         }
 
         Text(
-            "You can skip this now — call detection works without it. The bridge only becomes " +
-                "required when capture ships (v0.3.x). You can finish this later in Settings.",
+            "You can skip this now — call detection works without it. The bridge unlocks the " +
+                "far end of cellular recordings; you can finish this later in Settings.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -516,7 +512,7 @@ private fun ModeOption(
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.55f)
             .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
@@ -844,7 +840,7 @@ private fun TaskCard(task: PermissionTask, state: TaskState) {
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (state == TaskState.PENDING) 0.65f else 1f),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (state == TaskState.ACTIVE) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
@@ -912,9 +908,10 @@ private fun DoneStep(versionName: String, autostart: Boolean, onAutostartChange:
     StepScaffold(
         icon = Icons.Filled.CheckCircle,
         title = "Ready",
-        subtitle = "oneCR v$versionName — call detection plus the embedded ADB bridge.",
+        subtitle = "oneCR v$versionName — call detection and recording, bridge configured.",
     ) {
-        Bullet("Dashboard shows live call detection and the bridge status.")
+        Bullet("Dashboard shows live call detection, the bridge status and Record now.")
+        Bullet("Settings → Capture probes which audio sources record on this phone and arms VoIP capture for internet calls.")
         Bullet("The bell in the top bar collects anything the app needs, errors and activity in one place.")
         Bullet("Settings → Permission center re-runs the one-by-one grants any time.")
         Bullet("Settings → Event log shows every detection event with timestamps.")
@@ -945,7 +942,7 @@ private fun StepScaffold(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.primaryContainer,
         ) {
             Row(
