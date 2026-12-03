@@ -3,20 +3,27 @@ package com.lmalakar.onecr.feature.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,8 +44,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lmalakar.onecr.core.designsystem.component.MarkdownText
 import com.lmalakar.onecr.core.designsystem.component.PillChip
 
 /**
@@ -57,6 +66,11 @@ data class RollbackVersionUi(
     val releaseUrl: String,
     /** Direct APK download URL — handed back to :app on confirmation. */
     val apkUrl: String,
+    /**
+     * The release body (markdown as written on GitHub) — v0.3.12: the row's
+     * **More** button renders it instead of making the user leave the app.
+     */
+    val releaseNotes: String,
     /** True when this version is the one currently installed. */
     val isCurrent: Boolean,
     /** True when this version is NEWER than the installed one. */
@@ -73,6 +87,8 @@ sealed interface RollbackCatalogUi {
 
 /** Download progress for the confirmed rollback target. */
 data class RollbackProgressUi(
+    /** v0.3.12: which version the bar is streaming — "Downloading v0.3.9…". */
+    val version: String?,
     val running: Boolean,
     val bytes: Long,
     val totalBytes: Long?,
@@ -81,24 +97,50 @@ data class RollbackProgressUi(
     val message: String,
 )
 
+/** Why the system installer would refuse the rollback, v0.3.12. */
+enum class RollbackBlockReasonUi { DOWNGRADE, SIGNATURE }
+
+/**
+ * A rollback Android will refuse in place (older versionCode, or a different
+ * signing key). Rendered as the sheet's guided card: what happened, what the
+ * uninstall costs, and where the APK waits.
+ */
+data class RollbackBlockedUi(
+    val version: String,
+    val reason: RollbackBlockReasonUi,
+    /** True when the APK is waiting in the public Downloads folder. */
+    val apkInDownloads: Boolean,
+    val releaseUrl: String,
+)
+
 /**
  * The rollback sheet (v0.3.11): every release oneCR has ever published,
  * fetched live from GitHub, with the installed version marked. Picking an
  * older version warns TWICE — the first dialog explains what a downgrade
  * costs (re-introduced bugs, data written by newer versions, and Android's
  * downgrade block), the second asks for the final confirmation — before the
- * download starts. The sheet shows live progress and hands the APK to the
- * system installer exactly like the update page does.
+ * download starts.
+ *
+ * v0.3.12 completes the flow: the APK downloads through the system
+ * DownloadManager (its notification, titled "oneCR v<x>", survives the app's
+ * own uninstall), the download bar says which version is streaming, every
+ * row gains a **More** button that renders that release's notes as markdown,
+ * and an install Android would refuse no longer dead-ends on the system's
+ * "App not installed" dialog — the sheet explains the uninstall-and-reinstall
+ * route and offers the uninstall in one tap.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RollbackSheet(
     catalog: RollbackCatalogUi,
     progress: RollbackProgressUi?,
+    blocked: RollbackBlockedUi?,
     currentVersion: String,
     onLoadVersions: (force: Boolean) -> Unit,
     onRollbackTo: (RollbackVersionUi) -> Unit,
     onRetryDownload: () -> Unit,
+    onOpenInstaller: () -> Unit,
+    onUninstall: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     // The list loads itself the first time the sheet opens (and stays cached
@@ -108,6 +150,9 @@ fun RollbackSheet(
     // Two-step confirmation: the first dialog warns, the second asks again.
     var pending by remember { mutableStateOf<RollbackVersionUi?>(null) }
     var confirmingAgain by remember { mutableStateOf(false) }
+
+    // v0.3.12: the release whose notes the More button opened.
+    var notesFor by remember { mutableStateOf<RollbackVersionUi?>(null) }
 
     val chosen = pending
     if (chosen != null && !confirmingAgain) {
@@ -132,6 +177,12 @@ fun RollbackSheet(
                 pending = null
                 onRollbackTo(target)
             },
+        )
+    }
+    notesFor?.let { release ->
+        ReleaseNotesDialog(
+            version = release,
+            onClose = { notesFor = null },
         )
     }
 
@@ -166,12 +217,21 @@ fun RollbackSheet(
             }
 
             // The download card for the confirmed rollback — progress, the
-            // installer hand-off, or the failure with a retry. The version
-            // list stays below it, so switching versions stays one tap away.
-            if (progress != null) {
+            // installer hand-off, or the failure with a retry. When Android
+            // refuses the install, the guided card replaces it: the blind
+            // "App not installed" dead end is v0.3.11 history. The version
+            // list stays below, so switching versions stays one tap away.
+            if (blocked != null) {
+                RollbackBlockedCard(
+                    blocked = blocked,
+                    currentVersion = currentVersion,
+                    onUninstall = onUninstall,
+                )
+            } else if (progress != null) {
                 RollbackProgressCard(
                     progress = progress,
                     onRetry = onRetryDownload,
+                    onOpenInstaller = onOpenInstaller,
                 )
             }
 
@@ -230,6 +290,7 @@ fun RollbackSheet(
                     currentVersion = currentVersion,
                     downloading = progress?.running == true,
                     onSelect = { pending = it },
+                    onShowNotes = { notesFor = it },
                 )
             }
 
@@ -244,6 +305,7 @@ private fun VersionList(
     currentVersion: String,
     downloading: Boolean,
     onSelect: (RollbackVersionUi) -> Unit,
+    onShowNotes: (RollbackVersionUi) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
@@ -255,6 +317,7 @@ private fun VersionList(
                 newest = release.version == releases.first().version,
                 downloading = downloading,
                 onClick = { onSelect(release) },
+                onShowNotes = { onShowNotes(release) },
             )
         }
         item {
@@ -275,6 +338,7 @@ private fun RollbackRow(
     newest: Boolean,
     downloading: Boolean,
     onClick: () -> Unit,
+    onShowNotes: () -> Unit,
 ) {
     val enabled = !release.isCurrent && !downloading
     Row(
@@ -320,13 +384,78 @@ private fun RollbackRow(
         }
         if (newest) PillChip("Latest", emphasized = true)
         if (release.isCurrent) PillChip("Installed")
+
+        // v0.3.12: read this release's notes without leaving the sheet —
+        // the .md body rendered as markdown, the same renderer the update
+        // page's "What's new" uses. Always tappable, even on the installed
+        // row: reading is free.
+        TextButton(
+            onClick = onShowNotes,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.heightIn(min = 32.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.MoreHoriz,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.size(4.dp))
+            Text(
+                text = "More",
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
     }
+}
+
+/**
+ * v0.3.12: one release's notes, rendered as GitHub-flavoured markdown —
+ * headings, lists, links, code. Empty bodies (the web-page fallback sources
+ * carry none) point at the release page instead of showing a blank sheet.
+ */
+@Composable
+private fun ReleaseNotesDialog(
+    version: RollbackVersionUi,
+    onClose: () -> Unit,
+) {
+    val uriHandler = LocalUriHandler.current
+    AlertDialog(
+        onDismissRequest = onClose,
+        icon = { Icon(imageVector = Icons.Filled.MoreHoriz, contentDescription = null) },
+        title = { Text("What's new in v${version.version}") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                if (version.releaseNotes.isBlank()) {
+                    Text(
+                        text = "The notes for this release live on its GitHub page.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    MarkdownText(markdown = version.releaseNotes)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onClose) { Text("Close") }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                runCatching { uriHandler.openUri(version.releaseUrl) }
+            }) { Text("View on GitHub") }
+        },
+    )
 }
 
 @Composable
 private fun RollbackProgressCard(
     progress: RollbackProgressUi,
     onRetry: () -> Unit,
+    onOpenInstaller: () -> Unit,
 ) {
     val pct = progress.totalBytes?.let { if (it > 0) progress.bytes.toFloat() / it else null }
     when {
@@ -347,11 +476,12 @@ private fun RollbackProgressCard(
                         tint = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(modifier = Modifier.size(8.dp))
+                    // v0.3.12: the bar names its version — six simultaneous
+                    // candidates above it make "Downloading…" ambiguous.
                     Text(
-                        text = if (pct != null) {
-                            "Downloading… ${(pct * 100).toInt()}%"
-                        } else {
-                            "Downloading…"
+                        text = when (val v = progress.version) {
+                            null -> if (pct != null) "Downloading… ${(pct * 100).toInt()}%" else "Downloading…"
+                            else -> if (pct != null) "Downloading v$v… ${(pct * 100).toInt()}%" else "Downloading v$v…"
                         },
                         style = MaterialTheme.typography.labelLarge,
                     )
@@ -381,22 +511,33 @@ private fun RollbackProgressCard(
             // v0.3.11: the finished state finally renders something — before,
             // the card vanished the instant the download completed and the
             // sheet sat there silently until the installer appeared on top.
-            Row(
+            // v0.3.12: a relaunch button, for when the installer was
+            // dismissed and the APK needs handing over again.
+            Column(
                 modifier = Modifier.padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.CheckCircle,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "Downloaded — opening the installer…",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = if (progress.version != null) {
+                            "v${progress.version} downloaded — opening the installer…"
+                        } else {
+                            "Downloaded — opening the installer…"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                TextButton(onClick = onOpenInstaller) { Text("Open installer") }
             }
         }
 
@@ -432,6 +573,108 @@ private fun RollbackProgressCard(
 }
 
 /**
+ * v0.3.12: the guided card for a rollback Android refuses in place. v0.3.11
+ * handed the APK to the installer regardless and left the user on the
+ * system's bare "App not installed" dialog with nothing but a Done button.
+ * This card explains the actual rule, prices the uninstall honestly (all
+ * recordings and settings — they live in the app's private storage), and
+ * points at the APK waiting in Downloads.
+ */
+@Composable
+private fun RollbackBlockedCard(
+    blocked: RollbackBlockedUi,
+    currentVersion: String,
+    onUninstall: () -> Unit,
+) {
+    val uriHandler = LocalUriHandler.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.error,
+                )
+                Text(
+                    text = "Android blocks this install",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+            Text(
+                text = when (blocked.reason) {
+                    RollbackBlockReasonUi.SIGNATURE ->
+                        "v${blocked.version} is signed with a different key than the installed " +
+                            "v$currentVersion — Android only replaces an app with a build from " +
+                            "the same key."
+                    RollbackBlockReasonUi.DOWNGRADE ->
+                        "v${blocked.version} is older than the installed v$currentVersion — " +
+                            "Android refuses to install an older version over a newer one " +
+                            "(the \"App not installed\" error)."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Text(
+                text = "oneCR must be uninstalled first. Uninstalling deletes everything the " +
+                    "app stores privately — every recording and every setting. Nothing is " +
+                    "backed up anywhere, so copy out anything you cannot lose before you " +
+                    "continue.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Text(
+                text = if (blocked.apkInDownloads) {
+                    "The v${blocked.version} APK is saved as oneCR-v${blocked.version}.apk in your " +
+                        "Downloads folder. After the uninstall finishes, tap the oneCR download " +
+                        "notification (or the file in Downloads) to install it."
+                } else {
+                    "After the uninstall, download oneCR-v${blocked.version}.apk from GitHub and " +
+                        "install it."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                Button(
+                    onClick = onUninstall,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Uninstall & continue")
+                }
+                TextButton(onClick = {
+                    runCatching { uriHandler.openUri(blocked.releaseUrl) }
+                }) { Text("Open GitHub") }
+            }
+        }
+    }
+}
+
+/**
  * Warning one of two: what rolling back actually costs. Shown the moment a
  * user taps an older version in the rollback sheet.
  */
@@ -455,10 +698,14 @@ private fun RollbackWarningDialog(
                         "Rolling back re-introduces bugs fixed since then. Anything written " +
                             "by newer versions — settings, logs, recordings — may not survive.",
                     )
+                    // v0.3.12: the flow no longer gambles on the installer —
+                    // it names the uninstall up front, so the price is paid
+                    // with eyes open, not discovered as an error screen.
                     Text(
-                        "Android also usually refuses to install an older version over a newer " +
-                            "one. If the install is blocked, uninstall oneCR first — that " +
-                            "deletes all local data — then install this version again.",
+                        "Android refuses to install an older version over a newer one, so " +
+                            "this rollback uninstalls oneCR first — deleting all local data. " +
+                            "The v${version.version} APK is saved to your Downloads folder and " +
+                            "the sheet walks you through the rest.",
                     )
                 } else {
                     Text("You are about to install a different version of oneCR.")
