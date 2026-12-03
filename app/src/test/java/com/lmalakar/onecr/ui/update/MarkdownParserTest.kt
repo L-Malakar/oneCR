@@ -1,15 +1,18 @@
 package com.lmalakar.onecr.ui.update
 
-import com.lmalakar.onecr.ui.update.MarkdownParser.MdBlock
-import com.lmalakar.onecr.ui.update.MarkdownParser.MdSpan
+import com.lmalakar.onecr.core.designsystem.component.MarkdownParser
+import com.lmalakar.onecr.core.designsystem.component.MarkdownParser.MdBlock
+import com.lmalakar.onecr.core.designsystem.component.MarkdownParser.MdSpan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * JVM tests for the markdown engine behind the update page's "What's new"
- * area (v0.3.10): release bodies must render as GitHub does — headings,
- * emphasis, lists, code, quotes, links — never as a raw text wall.
+ * area and the rollback sheet's release-notes dialog (v0.3.10; the parser
+ * moved to core/designsystem in v0.3.12): release bodies must render as
+ * GitHub does — headings, emphasis, lists, code, quotes, links — never as
+ * a raw text wall.
  */
 class MarkdownParserTest {
 
