@@ -99,7 +99,10 @@ class DetectionEngine(
         if (started) return _capabilities.value
         started = true
         _running.value = true
-        _recentEvents.value = eventLog.loadRecent(RECENT_LIMIT)
+        // v0.3.10: reading (and trimming) the JSONL log is file IO — moved to
+        // the confined lane. It used to run on the caller's main thread at
+        // every service start, blocking UI on up to 2000 log lines.
+        scope.launch { _recentEvents.value = eventLog.loadRecent(RECENT_LIMIT) }
 
         // Startup failures are logged as error events so the notification center
         // surfaces them instead of the service failing silently (v0.2.2).
@@ -210,14 +213,23 @@ class DetectionEngine(
                     log(EventLogEntry.KIND_CALL, "Missed call ${mask(event.callerNumber)}")
                 }
 
-                is CallEvent.CallEnded -> scope.launch {
-                    val enriched = enrichWithCallerId(event)
+                is CallEvent.CallEnded -> {
+                    // v0.3.10: clear the live state SYNCHRONOUSLY. The old code
+                    // launched a coroutine that suspended up to ~1.5 s in the
+                    // CallLog lookup and only THEN published Idle — a call that
+                    // started during that window (hang up → phone rings again)
+                    // was clobbered back to Idle by the stale continuation, which
+                    // tore down the second call's auto-recording. Only the log
+                    // line waits for the enrichment now.
                     _callState.value = LiveCallState.Idle
-                    log(
-                        EventLogEntry.KIND_CALL,
-                        "Call ended — ${enriched.direction}, ${formatDuration(enriched.durationMillis)}" +
-                            ", ${mask(enriched.phone)}${enriched.contactName?.let { " ($it)" } ?: ""}",
-                    )
+                    scope.launch {
+                        val enriched = enrichWithCallerId(event)
+                        log(
+                            EventLogEntry.KIND_CALL,
+                            "Call ended — ${enriched.direction}, ${formatDuration(enriched.durationMillis)}" +
+                                ", ${mask(enriched.phone)}${enriched.contactName?.let { " ($it)" } ?: ""}",
+                        )
+                    }
                 }
 
                 is CallEvent.VoipCallDetected, is CallEvent.VoipCallEnded -> Unit
