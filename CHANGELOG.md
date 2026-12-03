@@ -4,6 +4,50 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.12] — 2026-12-04
+
+The release that makes rollback **work**. v0.3.11 could download any
+published version but handed older APKs to the system installer blind —
+Android refused them with a bare "App not installed" and a Done button.
+v0.3.12 pre-flights every rollback, rides the system DownloadManager, and
+guides the one install Android refuses through an uninstall-and-reinstall
+route instead of a dead end.
+
+### Fixed
+- **Rollback install failure ("App not installed")**: the root cause is
+  Android's hard rule — an APK with a lower versionCode is never installed
+  over a newer build (`INSTALL_FAILED_VERSION_DOWNGRADE`), no matter who
+  asks. oneCR now parses the finished APK (versionCode + signing
+  certificates) BEFORE the installer opens: a comparable version installs
+  normally, a blocked one renders a guided card that explains the rule,
+  prices the uninstall honestly (all recordings and settings — they live
+  in the app's private storage), and offers **Uninstall & continue** in
+  one tap. A different-signature APK (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`)
+  gets the same treatment with its own explanation.
+- **Rollback APKs now survive the uninstall they require**: rollback
+  downloads run through the system DownloadManager into the public
+  Downloads folder (`oneCR-v<version>.apk`). The file outlives oneCR's
+  uninstall, and the system's completion notification — titled
+  "oneCR v<version>" — is still on screen after it, one tap from
+  installing the chosen version. On Android 8/9 devices where the system
+  download cannot start, the in-app downloader takes over with the same
+  pre-flight.
+- **The rollback sheet's finished card** gained an **Open installer**
+  button for when the system installer was dismissed.
+- **The first rollback warning** now states the uninstall requirement and
+  its data cost up front instead of hinting that Android "usually"
+  refuses.
+
+### Added
+- **Release notes in the rollback picker**: every version row carries a
+  **More** button that opens that release's notes rendered as
+  GitHub-flavoured markdown — the same renderer as the update page's
+  "What's new" (now shared through `core/designsystem`). Empty bodies
+  point at the release page; **View on GitHub** ships in every dialog.
+- **Version-labeled download bars**: the rollback sheet's progress card
+  reads "Downloading v0.3.9… 47%" and the update page's row does the
+  same; the system download notification is titled "oneCR v<version>".
+
 ## [0.3.11] — 2026-12-04
 
 The design-system release with a rollback escape hatch. Settings gained a
