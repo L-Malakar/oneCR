@@ -75,6 +75,8 @@ import com.lmalakar.onecr.feature.settings.AboutScreen
 import com.lmalakar.onecr.feature.settings.RollbackCatalogUi
 import com.lmalakar.onecr.feature.settings.RollbackProgressUi
 import com.lmalakar.onecr.feature.settings.RollbackVersionUi
+import com.lmalakar.onecr.feature.settings.RollbackBlockedUi
+import com.lmalakar.onecr.feature.settings.RollbackBlockReasonUi
 import com.lmalakar.onecr.feature.settings.SettingsScreen
 import com.lmalakar.onecr.privilege.api.PrivilegeAction
 import com.lmalakar.onecr.privilege.api.PrivilegeMode
@@ -87,6 +89,7 @@ import com.lmalakar.onecr.feature.settings.UpdateCheckUi
 import com.lmalakar.onecr.update.GithubReleases
 import com.lmalakar.onecr.update.DownloadState
 import com.lmalakar.onecr.update.ManualCheck
+import com.lmalakar.onecr.update.RollbackBlockReason
 import com.lmalakar.onecr.update.RollbackCatalog
 import com.lmalakar.onecr.update.UpdateCheck
 import com.lmalakar.onecr.update.UpdateInfo
@@ -169,8 +172,10 @@ fun OneCRApp(container: AppContainer) {
 
     // v0.3.11: the rollback catalog + the confirmed rollback target, mapped
     // onto the feature module's UI models for the Settings rollback sheet.
+    // v0.3.12 adds the blocked-install card (Android refusing the APK).
     val rollbackCatalogRaw by container.updateCoordinator.rollbackCatalog.collectAsState()
     val rollbackTarget by container.updateCoordinator.rollbackTarget.collectAsState()
+    val rollbackBlockedRaw by container.updateCoordinator.rollbackBlocked.collectAsState()
     val updateDownloadState by container.updateCoordinator.download.collectAsState()
 
     // Mapped onto the feature module's plain UI models — :feature:settings
@@ -183,14 +188,28 @@ fun OneCRApp(container: AppContainer) {
         )
         is RollbackCatalog.Failed -> RollbackCatalogUi.Failed(noAnswer = rc.noAnswer)
     }
-    val rollbackProgressUi = rollbackTarget?.let {
+    val rollbackProgressUi = rollbackTarget?.let { target ->
+        val running = updateDownloadState as? DownloadState.Running
         RollbackProgressUi(
+            version = running?.versionName ?: target.versionName,
             running = updateDownloadState is DownloadState.Running,
-            bytes = (updateDownloadState as? DownloadState.Running)?.bytes ?: 0L,
-            totalBytes = (updateDownloadState as? DownloadState.Running)?.totalBytes,
+            bytes = running?.bytes ?: 0L,
+            totalBytes = running?.totalBytes,
             done = updateDownloadState is DownloadState.Done,
             failed = updateDownloadState is DownloadState.Failed,
             message = (updateDownloadState as? DownloadState.Failed)?.message.orEmpty(),
+        )
+    }
+    val rollbackBlockedUi = rollbackBlockedRaw?.let { blocked ->
+        RollbackBlockedUi(
+            version = blocked.targetVersion,
+            reason = when (blocked.reason) {
+                RollbackBlockReason.DOWNGRADE -> RollbackBlockReasonUi.DOWNGRADE
+                RollbackBlockReason.SIGNATURE -> RollbackBlockReasonUi.SIGNATURE
+            },
+            apkInDownloads = blocked.apkInDownloads,
+            releaseUrl = rollbackTarget?.releaseUrl
+                ?: "https://github.com/${GithubReleases.REPO}/releases",
         )
     }
 
@@ -466,6 +485,7 @@ fun OneCRApp(container: AppContainer) {
                         },
                         rollbackCatalog = rollbackCatalogUi,
                         rollbackProgress = rollbackProgressUi,
+                        rollbackBlocked = rollbackBlockedUi,
                         onLoadRollbackVersions = { force ->
                             container.updateCoordinator.loadReleases(force)
                         },
@@ -473,6 +493,8 @@ fun OneCRApp(container: AppContainer) {
                             container.updateCoordinator.beginRollback(version.toUpdateInfo())
                         },
                         onRetryRollback = container.updateCoordinator::retryRollback,
+                        onOpenRollbackInstaller = container.updateCoordinator::launchInstaller,
+                        onUninstallForRollback = container.updateCoordinator::uninstallCurrentVersion,
                         currentVersion = container.appInfo.versionName,
                         modifier = Modifier.padding(innerPadding),
                     )
@@ -619,9 +641,9 @@ fun OneCRApp(container: AppContainer) {
 
 // -------------------------------------------------------------------------
 // v0.3.11 — rollback mapping helpers. The feature module's UI models carry
-// enough state to reconstruct exactly what the download pipeline needs
-// (apkUrl is the load-bearing field; notes are re-fetched only by the
-// update page, which never renders rollback targets).
+// enough state to reconstruct exactly what the download pipeline needs.
+// v0.3.12: releaseNotes ride along both ways — the sheet's More button
+// renders them, and a confirmed rollback keeps its notes intact.
 // -------------------------------------------------------------------------
 
 private fun UpdateInfo.toRollbackUi(currentVersion: String) = RollbackVersionUi(
@@ -629,13 +651,14 @@ private fun UpdateInfo.toRollbackUi(currentVersion: String) = RollbackVersionUi(
     publishedAt = publishedAt,
     releaseUrl = releaseUrl,
     apkUrl = apkUrl,
+    releaseNotes = releaseNotes,
     isCurrent = versionName == currentVersion,
     isNewer = GithubReleases.isNewer(currentVersion, versionName),
 )
 
 private fun RollbackVersionUi.toUpdateInfo() = UpdateInfo(
     versionName = version,
-    releaseNotes = "",
+    releaseNotes = releaseNotes,
     apkUrl = apkUrl,
     releaseUrl = releaseUrl,
     publishedAt = publishedAt,
