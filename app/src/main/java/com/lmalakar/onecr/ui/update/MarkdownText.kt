@@ -84,7 +84,7 @@ private fun BlockView(block: MdBlock, key: String, onLinkClick: (String) -> Unit
                 else -> MaterialTheme.typography.titleSmall
             }
             RichText(
-                annotated = annotate(block.spans, codeBackground()),
+                annotated = annotate(block.spans, codeBackground(), linkColor()),
                 style = style,
                 fontWeight = FontWeight.Bold,
                 onLinkClick = onLinkClick,
@@ -93,7 +93,7 @@ private fun BlockView(block: MdBlock, key: String, onLinkClick: (String) -> Unit
         }
 
         is MdBlock.Paragraph -> RichText(
-            annotated = annotate(block.spans, codeBackground()),
+            annotated = annotate(block.spans, codeBackground(), linkColor()),
             style = MaterialTheme.typography.bodyMedium,
             onLinkClick = onLinkClick,
         )
@@ -125,7 +125,7 @@ private fun BlockView(block: MdBlock, key: String, onLinkClick: (String) -> Unit
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 block.lines.forEach { line ->
                     RichText(
-                        annotated = annotate(line, codeBackground()),
+                        annotated = annotate(line, codeBackground(), linkColor()),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         onLinkClick = onLinkClick,
@@ -169,7 +169,7 @@ private fun BlockView(block: MdBlock, key: String, onLinkClick: (String) -> Unit
                 )
             }
             RichText(
-                annotated = annotate(block.spans, codeBackground()),
+                annotated = annotate(block.spans, codeBackground(), linkColor()),
                 style = MaterialTheme.typography.bodyMedium,
                 onLinkClick = onLinkClick,
                 modifier = Modifier.weight(1f),
@@ -183,6 +183,10 @@ private fun BlockView(block: MdBlock, key: String, onLinkClick: (String) -> Unit
 @Composable
 private fun codeBackground(): Color =
     MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+
+@Composable
+private fun linkColor(): Color =
+    MaterialTheme.colorScheme.primary
 
 /**
  * Text that resolves taps against URL annotations — the common body for
@@ -221,10 +225,12 @@ private fun RichText(
  * Flattens parsed spans into an [AnnotatedString] with per-span styles and
  * URL annotations for tap handling.
  */
-private fun annotate(spans: List<MdSpan>, codeBackground: Color): AnnotatedString = buildAnnotatedString {
+private fun annotate(spans: List<MdSpan>, codeBackground: Color, linkColor: Color): AnnotatedString = buildAnnotatedString {
     val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground)
+    // v0.3.11: links tint from the scheme's primary instead of a hardcoded
+    // GitHub blue — one less color that ignored both palettes.
     val linkStyle = SpanStyle(
-        color = Color(0xFF2F6FEB), // GitHub link blue — readable on both palettes
+        color = linkColor,
         textDecoration = TextDecoration.Underline,
     )
 
