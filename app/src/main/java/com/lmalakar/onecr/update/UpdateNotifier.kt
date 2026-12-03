@@ -75,9 +75,23 @@ object UpdateNotifier {
         return if (notes.isEmpty()) {
             header
         } else {
-            "$header\n\n${notes.take(600)}"
+            // v0.3.10: strip markdown syntax — the in-app page renders it;
+            // a BigTextStyle notification just shows the words.
+            "$header\n\n${plainPreview(notes)}"
         }
     }
+
+    /** Reduces markdown to readable plain text for the notification shade. */
+    private fun plainPreview(markdown: String): String = markdown
+        .replace(Regex("```[\\s\\S]*?(```|$)"), " ")
+        .replace(Regex("^#{1,6}\\s+", RegexOption.MULTILINE), "")
+        .replace(Regex("!\\[([^\\]]*)\\]\\(([^)]+)\\)"), "$1")
+        .replace(Regex("\\[([^\\]]+)\\]\\(([^)]+)\\)"), "$1")
+        .replace(Regex("(\\*\\*|__|~~|`)"), "")
+        .replace(Regex("^\\s*[-*+]\\s+", RegexOption.MULTILINE), "• ")
+        .replace(Regex("\\n{2,}"), "\n")
+        .trim()
+        .take(600)
 
     private const val REQUEST_CANCEL = 40_02
 }
