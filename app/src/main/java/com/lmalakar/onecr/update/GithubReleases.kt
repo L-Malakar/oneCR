@@ -43,6 +43,14 @@ object GithubReleases {
      */
     const val LIST_URL = "https://api.github.com/repos/$REPO/releases?per_page=10"
 
+    /**
+     * v0.3.11: the full releases list for the Settings rollback sheet. Same
+     * endpoint as [LIST_URL] but unpaginated up to GitHub's ceiling of 100 —
+     * oneCR has published under twenty releases, so one request carries the
+     * whole history the rollback picker needs, newest first.
+     */
+    const val ALL_LIST_URL = "https://api.github.com/repos/$REPO/releases?per_page=100"
+
     /** Header GitHub asks for on the REST API. */
     const val ACCEPT_HEADER = "application/vnd.github+json"
 
@@ -145,6 +153,61 @@ object GithubReleases {
     }
 
     /**
+     * v0.3.11: the rollback catalog's quota-free fallback, mirroring
+     * [latestViaWeb]'s design. The ATOM feed supplies every entry (tag, date,
+     * rendered notes) when the REST list is rate-limited; the plain /releases
+     * page adds every `releases/tag/<tag>` anchor as a last resort (notes and
+     * dates stay empty there — never fabricated). Newest-first throughout;
+     * duplicates are removed keeping the first (richest) occurrence.
+     */
+    suspend fun allViaWeb(fetch: suspend (url: String) -> String?): List<UpdateInfo> {
+        val releases = mutableListOf<UpdateInfo>()
+        val seen = mutableSetOf<String>()
+
+        fun register(info: UpdateInfo) {
+            if (seen.add(info.versionName)) releases.add(info)
+        }
+
+        // 1) the ATOM feed — tag, date and rendered notes per entry.
+        val atomXml = fetch(ATOM_URL)
+        atomXml?.let(::parseAtomFeed)?.forEach { entry ->
+            val tag = entry.tag ?: return@forEach
+            val version = tag.trim().removePrefix("v").removePrefix("V")
+            register(
+                UpdateInfo(
+                    versionName = version,
+                    releaseNotes = MarkdownParser.htmlToMarkdown(entry.contentHtml),
+                    apkUrl = "https://github.com/$REPO/releases/download/$tag/oneCR-v$version.apk",
+                    releaseUrl = "https://github.com/$REPO/releases/tag/$tag",
+                    publishedAt = entry.updated,
+                ),
+            )
+        }
+
+        // 2) the plain /releases page — every tag anchor on it, notes-less.
+        val pageHtml = fetch(WEB_LIST_URL)
+        if (pageHtml != null && releases.isEmpty()) {
+            TAG_IN_PAGE.findAll(pageHtml)
+                .map { it.groupValues[1] }
+                .forEach { rawTag ->
+                    val tag = rawTag.trim()
+                    val version = tag.removePrefix("v").removePrefix("V")
+                    register(
+                        UpdateInfo(
+                            versionName = version,
+                            releaseNotes = "",
+                            apkUrl = "https://github.com/$REPO/releases/download/$tag/oneCR-v$version.apk",
+                            releaseUrl = "https://github.com/$REPO/releases/tag/$tag",
+                            publishedAt = "",
+                        ),
+                    )
+                }
+        }
+
+        return releases
+    }
+
+    /**
      * One `<entry>` of the releases ATOM feed (v0.3.10). [tag] is stripped of
      * any leading "v"; [contentHtml] is entity-escaped rendered HTML.
      */
@@ -218,6 +281,20 @@ object GithubReleases {
             (entry as? Map<*, *>)?.let { releaseFrom(it) }
         }
     }.getOrNull()
+
+    /**
+     * v0.3.11: parse a `releases` LIST JSON body into EVERY installable
+     * release, preserving GitHub's newest-first order. Entries without an
+     * `.apk` asset are skipped — a release that cannot be installed has no
+     * business in the rollback picker. Never throws: a malformed body yields
+     * an empty list and the caller falls through to the web sources.
+     */
+    fun parseAll(json: String): List<UpdateInfo> = runCatching {
+        val list = MiniJson.parse(json) as? List<*> ?: return emptyList()
+        list.mapNotNull { entry ->
+            (entry as? Map<*, *>)?.let { releaseFrom(it) }
+        }
+    }.getOrDefault(emptyList())
 
     /** Shared field extraction for both the `latest` object and list items. */
     private fun releaseFrom(root: Map<*, *>): UpdateInfo? {
