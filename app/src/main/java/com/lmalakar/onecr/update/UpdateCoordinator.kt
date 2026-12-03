@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,6 +79,25 @@ class UpdateCoordinator(
     private val _manualCheck = MutableStateFlow<ManualCheck>(ManualCheck.Idle)
     /** Manual check state the About page renders (v0.3.5). */
     val manualCheck: StateFlow<ManualCheck> = _manualCheck.asStateFlow()
+
+    /**
+     * v0.3.10: the "Install unknown apps" grant as observable state. The old
+     * code called canInstallApks() during composition — a plain, unobserved
+     * read — so the update page kept showing "you'll be asked to allow
+     * installs" after the user had already granted (or refused) them.
+     */
+    private val _canInstall = MutableStateFlow(false)
+    val canInstall: StateFlow<Boolean> = _canInstall.asStateFlow()
+
+    /** Re-reads the grant state; called on resume and after the request. */
+    fun refreshInstallGrant() {
+        _canInstall.value = runCatching { appContext.packageManager.canRequestPackageInstalls() }
+            .getOrDefault(false)
+    }
+
+    init {
+        refreshInstallGrant()
+    }
 
     /** True after the user tapped Update but lacked the install grant. */
     private var awaitingInstallGrant = false
@@ -185,11 +205,6 @@ class UpdateCoordinator(
     // 4 — the "Install unknown apps" grant flow
     // ------------------------------------------------------------------
 
-    /** Android 8+ per-app grant; always true on this minSdk 26 app's floor. */
-    fun canInstallApks(): Boolean = runCatching {
-        appContext.packageManager.canRequestPackageInstalls()
-    }.getOrDefault(false)
-
     /** Opens the system "Allow from this source" screen for oneCR. */
     fun requestInstallPermission() {
         awaitingInstallGrant = true
@@ -202,12 +217,16 @@ class UpdateCoordinator(
         }
     }
 
+    /** Android 8+ per-app grant; always true on this minSdk 26 app's floor. */
+    fun canInstallApks(): Boolean = _canInstall.value
+
     /**
      * Called from [MainActivity.onResume]: when the user comes back from the
      * system screen with the grant in hand, the download they asked for
      * starts on its own — no second tap.
      */
     fun onAppResumed() {
+        refreshInstallGrant()
         if (awaitingInstallGrant && canInstallApks()) {
             awaitingInstallGrant = false
             if (_download.value is DownloadState.Idle) startDownload()
@@ -274,6 +293,11 @@ class UpdateCoordinator(
                             var lastTick = 0L
                             while (input.read(buf).also { read = it } >= 0) {
                                 if (read == 0) continue
+                                // v0.3.10: a cancelled scope must stop the copy —
+                                // the loop has no suspension point, so without this
+                                // check the download kept streaming the whole APK
+                                // even after the coroutine was cancelled.
+                                coroutineContext.ensureActive()
                                 out.write(buf, 0, read)
                                 seen += read
                                 // Throttle progress updates to ~4/s — the UI
