@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
@@ -72,6 +73,8 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import com.lmalakar.onecr.AppContainer
 import com.lmalakar.onecr.R
+import com.lmalakar.onecr.core.designsystem.component.KindChip
+import com.lmalakar.onecr.core.designsystem.component.PillChip
 import com.lmalakar.onecr.core.designsystem.component.SectionHeader
 import com.lmalakar.onecr.core.designsystem.motion.LocalMotionEnabled
 import com.lmalakar.onecr.core.designsystem.motion.motionPulseAlpha
@@ -92,7 +95,7 @@ private val MILESTONES = listOf(
     MilestoneRow("M1", "Repo skeleton, build.bat, Compose shell", done = true),
     MilestoneRow("M2", "Privilege bridge (Shizuku) + call detection", done = true),
     MilestoneRow("M2.5", "Embedded ADB bridge — no extra app needed", done = true),
-    MilestoneRow("M3", "Audio capture engine (cellular + VoIP)", done = false),
+    MilestoneRow("M3", "Audio capture engine (cellular + VoIP)", done = true),
     MilestoneRow("M4", "Library, storage, search, export", done = false),
     MilestoneRow("M5", "On-device AI (whisper.cpp + llama.cpp)", done = false),
 )
@@ -179,7 +182,10 @@ fun DashboardScreen(
 
         // ---------------- At a glance ------------------------------------------
         SectionHeader("At a glance")
-        val grantedCount = 5 - permissionSnapshot.missingCount
+        // v0.3.11: the grant count comes from the snapshot itself — a sixth
+        // permission can never leave "4 of 5" lies on this tile again.
+        val grantedCount = permissionSnapshot.grantedCount
+        val grantTotal = permissionSnapshot.grantTotal
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StatTile(
                 icon = Icons.Filled.PhoneInTalk,
@@ -191,7 +197,7 @@ fun DashboardScreen(
             )
             StatTile(
                 icon = Icons.Filled.VerifiedUser,
-                value = "$grantedCount/5",
+                value = "$grantedCount/$grantTotal",
                 label = "Permissions",
                 supporting = if (permissionSnapshot.allGranted) "all granted" else "tap bell to fix",
                 accent = permissionSnapshot.allGranted,
@@ -200,7 +206,7 @@ fun DashboardScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StatTile(
-                icon = Icons.Filled.List,
+                icon = Icons.AutoMirrored.Filled.List,
                 value = recentEvents.size.toString(),
                 label = "Events logged",
                 modifier = Modifier.weight(1f),
@@ -356,7 +362,9 @@ private fun CommandCard(
                         ),
                     ),
                 )
-                .padding(16.dp),
+                // v0.3.11: 20 dp interior — the About hero uses the same; the
+                // dashboard hero used to be the tighter 16 dp outlier.
+                .padding(20.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 // ---- Brand row ----
@@ -366,7 +374,10 @@ private fun CommandCard(
                         contentDescription = "oneCR logo",
                         modifier = Modifier
                             .size(46.dp)
-                            .clip(RoundedCornerShape(14.dp)),
+                            // v0.3.11: 13 dp — the same corner-to-size ratio as
+                            // the 18 dp @ 64 dp heroes, so the logo rounds the
+                            // same everywhere it appears.
+                            .clip(RoundedCornerShape(13.dp)),
                     )
                     Spacer(modifier = Modifier.size(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -432,6 +443,8 @@ private fun CommandCard(
                         text = capabilitiesText,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
@@ -484,6 +497,8 @@ private fun CommandCard(
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -493,18 +508,8 @@ private fun CommandCard(
 /** Small rounded chip used for the version tag (same style as About). */
 @Composable
 private fun InfoChip(text: String) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
-    ) {
-        Text(
-            text = text,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-    }
+    // v0.3.11: the shared pill — identical to About's version chips now.
+    PillChip(text)
 }
 
 /** LIVE / OFF pill with a colored dot, mirroring the status dot. */
@@ -692,40 +697,6 @@ private fun ActivityCard(
     }
 }
 
-/** Colored kind badge for activity rows (same mapping as the Event log screen). */
-@Composable
-private fun KindChip(kind: String) {
-    val label = when (kind) {
-        EventLogEntry.KIND_CALL -> "call"
-        EventLogEntry.KIND_VOIP -> "voip"
-        EventLogEntry.KIND_PRIVILEGE -> "bridge"
-        EventLogEntry.KIND_SERVICE -> "service"
-        EventLogEntry.KIND_ERROR -> "error"
-        else -> kind
-    }
-    val isError = kind == EventLogEntry.KIND_ERROR
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (isError) {
-            MaterialTheme.colorScheme.errorContainer
-        } else {
-            MaterialTheme.colorScheme.secondaryContainer
-        },
-    ) {
-        Text(
-            label,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isError) {
-                MaterialTheme.colorScheme.onErrorContainer
-            } else {
-                MaterialTheme.colorScheme.onSecondaryContainer
-            },
-            fontWeight = FontWeight.Bold,
-        )
-    }
-}
-
 private fun relativeTime(timestampMillis: Long): String {
     if (timestampMillis <= 0) return ""
     val delta = System.currentTimeMillis() - timestampMillis
@@ -760,17 +731,8 @@ private fun RoadmapCard() {
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                ) {
-                    Text(
-                        text = "$done of ${MILESTONES.size}",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                }
+                // v0.3.11: the shared pill for the progress counter.
+                PillChip("$done of ${MILESTONES.size}")
             }
             // v0.2.6: the roadmap bar glides to its value instead of snapping
             // (instant when Animations is off).
@@ -811,7 +773,7 @@ private fun RoadmapCard() {
                 }
             }
             Text(
-                text = "Next — M3: call audio capture",
+                text = "Next — M4: recordings library, search, export",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
