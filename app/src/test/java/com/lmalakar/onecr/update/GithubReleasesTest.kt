@@ -313,6 +313,98 @@ class UpdateCheckerTest {
             info.apkUrl,
         )
     }
+
+    // ---- v0.3.10: the ATOM feed fallback — notes even when the API is spent ----
+
+    /** A trimmed slice of the real releases.atom shape (escaped HTML body). */
+    private val atomXml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en-US">
+          <id>tag:github.com,2008:https://github.com/L-Malakar/oneCR/releases</id>
+          <link type="text/html" rel="alternate" href="https://github.com/L-Malakar/oneCR/releases"/>
+          <title>Release notes from oneCR</title>
+          <updated>2026-12-02T13:59:36Z</updated>
+          <entry>
+            <id>tag:github.com,2008:Repository/1466567204/0.3.10</id>
+            <updated>2026-12-02T14:01:33Z</updated>
+            <link rel="alternate" type="text/html" href="https://github.com/L-Malakar/oneCR/releases/tag/0.3.10"/>
+            <title>oneCR (v-0.3.10)</title>
+            <content type="html">&lt;h2&gt;What&amp;#39;s new&lt;/h2&gt;
+        &lt;p&gt;&lt;strong&gt;Update page&lt;/strong&gt; now renders &lt;em&gt;markdown&lt;/em&gt;.&lt;br&gt;
+        Read more / less on long notes.&lt;/p&gt;
+        &lt;ul&gt;&lt;li&gt;one&lt;/li&gt;&lt;li&gt;two&lt;/li&gt;&lt;/ul&gt;
+            </content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/1466567204/0.3.9</id>
+            <updated>2026-11-30T10:00:00Z</updated>
+            <link rel="alternate" type="text/html" href="https://github.com/L-Malakar/oneCR/releases/tag/v0.3.9"/>
+            <title>oneCR (v-0.3.9)</title>
+            <content type="html">&lt;p&gt;older&lt;/p&gt;</content>
+          </entry>
+        </feed>
+    """.trimIndent()
+
+    @Test
+    fun `parses the newest atom entry with tag date and notes`() {
+        val entries = GithubReleases.parseAtomFeed(atomXml)
+        assertEquals(2, entries.size)
+        val newest = entries.first()
+        assertEquals("0.3.10", newest.tag)
+        assertEquals("oneCR (v-0.3.10)", newest.title)
+        assertEquals("2026-12-02T14:01:33Z", newest.updated)
+        assertTrue(newest.contentHtml.contains("<h2>"))
+        // XML-unescape only: the HTML-level &#39; resolves in htmlToMarkdown.
+        assertTrue(newest.contentHtml.contains("What&#39;s new"))
+    }
+
+    @Test
+    fun `malformed atom yields an empty list instead of throwing`() {
+        assertTrue(GithubReleases.parseAtomFeed("").isEmpty())
+        assertTrue(GithubReleases.parseAtomFeed("<feed><entry><link href=\"broken").isEmpty())
+    }
+
+    @Test
+    fun `atom rescues the whole check when the api quota is spent`() =
+        kotlinx.coroutines.runBlocking {
+            // The carrier-grade NAT case from v0.3.7-v0.3.9: both REST calls
+            // rate-limited. The quota-free feed still finds 0.3.10 AND carries
+            // the rendered notes — What's new is no longer empty.
+            val checker = UpdateChecker(fetch = { url ->
+                when {
+                    url.startsWith("https://api.github.com/") -> null // 403 quota
+                    url == GithubReleases.ATOM_URL -> atomXml
+                    url.contains("expanded_assets") ->
+                        "<a href=\"/L-Malakar/oneCR/releases/download/0.3.10/oneCR-v0.3.10.apk\">apk</a>"
+                    else -> null
+                }
+            })
+            val result = checker.check("0.3.9")
+            assertTrue(result is UpdateCheck.Available)
+            val info = (result as UpdateCheck.Available).info
+            assertEquals("0.3.10", info.versionName)
+            assertEquals(
+                "https://github.com/L-Malakar/oneCR/releases/download/0.3.10/oneCR-v0.3.10.apk",
+                info.apkUrl,
+            )
+            assertEquals("2026-12-02T14:01:33Z", info.publishedAt)
+            // Notes arrived and were converted to markdown for the renderer.
+            assertTrue(info.releaseNotes.contains("## What's new"))
+            assertTrue(info.releaseNotes.contains("**Update page**"))
+            assertTrue(info.releaseNotes.contains("- one"))
+        }
+
+    @Test
+    fun `atom feed respects an up-to-date device`() = kotlinx.coroutines.runBlocking {
+        val checker = UpdateChecker(fetch = { url ->
+            when {
+                url.startsWith("https://api.github.com/") -> null
+                url == GithubReleases.ATOM_URL -> atomXml
+                else -> null
+            }
+        })
+        assertTrue(checker.check("0.3.10") is UpdateCheck.UpToDate)
+    }
 }
 
 class MiniJsonTest {
