@@ -1,9 +1,15 @@
 package com.lmalakar.onecr.update
 
+import android.app.DownloadManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.lmalakar.onecr.MainActivity
@@ -35,10 +41,46 @@ sealed interface ManualCheck {
 /** Progress of the APK download shown on the update page. */
 sealed interface DownloadState {
     data object Idle : DownloadState
-    data class Running(val bytes: Long, val totalBytes: Long?) : DownloadState
+
+    /**
+     * v0.3.12: [versionName] rides along so every progress bar can say
+     * WHICH build is streaming — the update page and the rollback sheet
+     * share this state and both label their download bars with it.
+     */
+    data class Running(
+        val versionName: String?,
+        val bytes: Long,
+        val totalBytes: Long?,
+    ) : DownloadState
+
     data class Done(val filePath: String) : DownloadState
     data class Failed(val message: String) : DownloadState
 }
+
+/**
+ * v0.3.12: why the system installer would refuse the downloaded rollback
+ * APK. Surfaced BEFORE the install is attempted — the blind hand-off is
+ * what produced the cryptic "App not installed" dead end in v0.3.11.
+ */
+enum class RollbackBlockReason {
+    /** The APK's versionCode is lower than the installed one. */
+    DOWNGRADE,
+
+    /** The APK is signed by a different key than the installed build. */
+    SIGNATURE,
+}
+
+/**
+ * v0.3.12: a rollback the system installer will reject in place. The sheet
+ * renders a guided card instead: explain, offer the uninstall-and-reinstall
+ * route, point at the APK waiting in Downloads.
+ */
+data class RollbackBlocked(
+    val targetVersion: String,
+    val reason: RollbackBlockReason,
+    /** True when the APK landed in the public Downloads folder. */
+    val apkInDownloads: Boolean,
+)
 
 /**
  * v0.3.11: state of the rollback catalog — the list of published releases
@@ -65,7 +107,13 @@ sealed interface RollbackCatalog {
  *     needed; the moment the user returns from that system screen with the
  *     grant, the download continues automatically;
  *  5. the APK streams into filesDir/updates with live progress, and a
- *     finished download launches the system package installer by itself.
+ *     finished download launches the system package installer by itself;
+ *
+ * v0.3.12: rollback downloads bypass step 5 — they ride the SYSTEM
+ * DownloadManager into the public Downloads folder (the APK must outlive
+ * oneCR's own uninstall, which a downgrade requires), are pre-flighted
+ * against the installed build before any installer opens, and a blocked
+ * install surfaces as [rollbackBlocked] for the sheet's guided card.
  *
  * Cancel is per-session by design: the page and notification come back on
  * the next app open, per the requested behavior — an update should not be
@@ -111,6 +159,18 @@ class UpdateCoordinator(
     private val _rollbackTarget = MutableStateFlow<UpdateInfo?>(null)
     /** The release the user confirmed to roll back to, while it downloads. */
     val rollbackTarget: StateFlow<UpdateInfo?> = _rollbackTarget.asStateFlow()
+
+    /**
+     * v0.3.12: set when the finished rollback APK cannot be installed over
+     * the running build; the sheet's guided card reads it. Cleared whenever
+     * a different target is picked or a retry starts.
+     */
+    private val _rollbackBlocked = MutableStateFlow<RollbackBlocked?>(null)
+    val rollbackBlocked: StateFlow<RollbackBlocked?> = _rollbackBlocked.asStateFlow()
+
+    /** The live system download ID while a rollback streams via DownloadManager. */
+    @Volatile
+    private var rollbackDmId: Long? = null
 
     @Volatile
     private var releasesInFlight = false
@@ -273,7 +333,7 @@ class UpdateCoordinator(
         while (true) {
             val current = _download.value
             if (current is DownloadState.Running) return false
-            if (_download.compareAndSet(current, DownloadState.Running(0, null))) return true
+            if (_download.compareAndSet(current, DownloadState.Running(null, 0, null))) return true
         }
     }
 
@@ -295,7 +355,7 @@ class UpdateCoordinator(
         val info = _available.value ?: return
         // The update flow takes over the download slot: a stale rollback
         // target from an earlier attempt must not keep claiming progress UI.
-        _rollbackTarget.value = null
+        clearRollbackState()
         if (claimDownload()) {
             scope.launch {
                 downloadApk(info)
@@ -303,7 +363,14 @@ class UpdateCoordinator(
         }
     }
 
-    private suspend fun downloadApk(info: UpdateInfo) {
+    /** v0.3.12: one place forgets every piece of rollback state. */
+    private fun clearRollbackState() {
+        _rollbackTarget.value = null
+        _rollbackBlocked.value = null
+        rollbackDmId = null
+    }
+
+    private suspend fun downloadApk(info: UpdateInfo, rollback: Boolean = false) {
         val target = File(updateDir(), "oneCR-v${info.versionName}.apk")
         val ok = withContext(Dispatchers.IO) {
             runCatching {
@@ -340,7 +407,7 @@ class UpdateCoordinator(
                                 val now = System.nanoTime()
                                 if (now - lastTick > 250_000_000L) {
                                     lastTick = now
-                                    _download.value = DownloadState.Running(seen, total)
+                                    _download.value = DownloadState.Running(info.versionName, seen, total)
                                 }
                             }
                             out.flush()
@@ -364,12 +431,34 @@ class UpdateCoordinator(
         }
         if (ok) {
             _download.value = DownloadState.Done(target.absolutePath)
-            launchInstaller()
+            // v0.3.12: a rollback APK must pass the pre-flight before the
+            // installer is handed a file it may refuse (the v0.3.11 "App not
+            // installed" dead end). Updates are always newer — install away.
+            if (rollback) {
+                // Legacy in-app fallback: the APK sits in filesDir, which the
+                // uninstall deletes — the blocked card says so accordingly.
+                val block = rollbackInstallBlock(target, info, apkInDownloads = false)
+                if (block != null) {
+                    _rollbackBlocked.value = block
+                } else {
+                    launchInstaller()
+                }
+            } else {
+                launchInstaller()
+            }
         }
     }
 
     /** Hands the finished APK to the system installer — the "run it" step. */
     fun launchInstaller() {
+        // v0.3.12: a rollback APK that arrived through DownloadManager is
+        // installed from the system's own download URI — FileProvider has no
+        // path configured for the public Downloads folder, and doesn't need
+        // one (the DownloadProvider grant carries the read permission).
+        if (rollbackDmId != null && _rollbackTarget.value != null) {
+            launchRollbackInstaller()
+            return
+        }
         val apk = downloadedFile() ?: return
         runCatching {
             val uri = FileProvider.getUriForFile(
@@ -440,22 +529,28 @@ class UpdateCoordinator(
     }
 
     /**
-     * Downloads the confirmed release and hands the APK to the system
-     * installer — the identical pipeline the updater uses ([claimDownload]
-     * keeps a rollback and an update from downloading at the same time; the
-     * update path clears the rollback target, this one sets it, so progress
-     * always renders in the sheet that started it). Android may still refuse
-     * a downgrade at install time; the sheet's warning dialogs explain that
-     * before the user gets here.
+     * Downloads the confirmed release through the SYSTEM DownloadManager
+     * (v0.3.12) into the public Downloads folder, then either hands the APK
+     * to the installer or — when Android would refuse it (older versionCode,
+     * different signing key) — raises [rollbackBlocked] so the sheet walks
+     * the user through the uninstall-and-reinstall route instead of dying on
+     * the system's "App not installed" dialog.
+     *
+     * Why DownloadManager: the APK must outlive oneCR's own uninstall (the
+     * rollback's one irreversible step), and the system download
+     * notification — titled "oneCR v<x>" — is still on screen after that
+     * uninstall, one tap away from installing the chosen version.
+     * [claimDownload] still keeps a rollback and an update from racing.
      */
     fun beginRollback(info: UpdateInfo) {
         // A running download owns the slot — a second confirmation tap (or a
         // different version picked mid-download) must not hijack it.
         if (_download.value is DownloadState.Running) return
         _rollbackTarget.value = info
+        _rollbackBlocked.value = null
         if (claimDownload()) {
             scope.launch {
-                downloadApk(info)
+                runRollbackDownload(info)
             }
         }
     }
@@ -464,11 +559,224 @@ class UpdateCoordinator(
     fun retryRollback() {
         val target = _rollbackTarget.value ?: return
         if (_download.value is DownloadState.Running) return
+        _rollbackBlocked.value = null
         _download.value = DownloadState.Idle
-        scope.launch {
-            downloadApk(target)
+        if (claimDownload()) {
+            scope.launch {
+                runRollbackDownload(target)
+            }
         }
     }
+
+    /**
+     * The rollback's guided uninstall: Android blocks a straight downgrade,
+     * so the sheet's blocked card sends the user here. The system asks for
+     * its own confirmation; the moment it finishes, oneCR's process dies
+     * with the package — and the download notification (and the APK in
+     * Downloads) is what carries the user the last mile.
+     */
+    fun uninstallCurrentVersion() {
+        runCatching {
+            appContext.startActivity(
+                Intent(Intent.ACTION_DELETE, Uri.parse("package:${appContext.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+
+    /** Opens the system installer for the finished DownloadManager APK. */
+    fun launchRollbackInstaller() {
+        val id = rollbackDmId ?: return
+        val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
+        val uri = runCatching { dm.getUriForDownloadedFile(id) }.getOrNull() ?: return
+        runCatching {
+            appContext.startActivity(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure {
+            _download.value = DownloadState.Failed("cannot open installer")
+        }
+    }
+
+    /**
+     * One rollback attempt, end to end: enqueue the system download, mirror
+     * its progress into [download] (the sheet's bar), then pre-flight the
+     * finished APK. Falls back to the legacy in-app pipeline when the system
+     * download cannot be started (Android 8/9 without the storage grant,
+     * DownloadManager disabled by the ROM) — the pre-flight still runs there.
+     */
+    private suspend fun runRollbackDownload(info: UpdateInfo) {
+        // A stale system-download id from an earlier target must not route
+        // the legacy fallback's installer hand-off at the old DM entry.
+        rollbackDmId = null
+        val id = enqueueSystemDownload(info)
+        if (id != null) {
+            rollbackDmId = id
+            watchSystemDownload(id, info)
+            val apk = publicRollbackApk(info)
+            if (apk.exists() && apk.length() > 0L) {
+                _download.value = DownloadState.Done(apk.absolutePath)
+                val block = rollbackInstallBlock(apk, info, apkInDownloads = true)
+                if (block != null) {
+                    _rollbackBlocked.value = block
+                } else {
+                    launchRollbackInstaller()
+                }
+            } else {
+                _download.value = DownloadState.Failed("download did not complete")
+            }
+        } else {
+            downloadApk(info, rollback = true)
+        }
+    }
+
+    /** Where the system downloader puts the rollback APK — by construction. */
+    @Suppress("DEPRECATION")
+    private fun publicRollbackApk(info: UpdateInfo): File =
+        File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "oneCR-v${info.versionName}.apk",
+        )
+
+    /**
+     * Hands the rollback to the system DownloadManager: public Downloads
+     * destination, notification titled "oneCR v<x>" that survives the app's
+     * own uninstall. Returns the download id, or null when the ROM refuses
+     * (the legacy in-app pipeline takes over then).
+     */
+    private suspend fun enqueueSystemDownload(info: UpdateInfo): Long? =
+        withContext(Dispatchers.IO) {
+            val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                ?: return@withContext null
+            val request = runCatching {
+                DownloadManager.Request(Uri.parse(info.apkUrl))
+                    .setTitle("oneCR v${info.versionName}")
+                    .setDescription("Rollback APK from GitHub")
+                    .setMimeType("application/vnd.android.package-archive")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(
+                        Environment.DIRECTORY_DOWNLOADS,
+                        "oneCR-v${info.versionName}.apk",
+                    )
+                    .setAllowedOverMetered(true)
+                    .setAllowedOverRoaming(true)
+            }.getOrNull() ?: return@withContext null
+            runCatching { dm.enqueue(request) }.getOrNull()
+        }
+
+    /**
+     * Mirrors the system download into [download] by polling — DownloadManager
+     * offers no progress callback, and 500 ms reads the sheet's bar just as
+     * smoothly as the in-app streamer's 250 ms ticks. Returns when the
+     * download reaches a terminal state (success or failure). Provider
+     * queries stay on the IO dispatcher.
+     */
+    private suspend fun watchSystemDownload(id: Long, info: UpdateInfo) =
+        withContext(Dispatchers.IO) {
+            val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                ?: return@withContext
+            while (true) {
+                val terminal = runCatching {
+                    dm.query(DownloadManager.Query().setFilterById(id))?.use { cursor ->
+                        if (!cursor.moveToFirst()) return@use true
+                        when (cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
+                            DownloadManager.STATUS_SUCCESSFUL -> true
+
+                            DownloadManager.STATUS_FAILED -> {
+                                val reason = cursor.getInt(
+                                    cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON),
+                                )
+                                _download.value = DownloadState.Failed("download error $reason")
+                                true
+                            }
+
+                            else -> {
+                                val soFar = cursor.getLong(
+                                    cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR),
+                                )
+                                val total = cursor.getLong(
+                                    cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES),
+                                )
+                                _download.value = DownloadState.Running(
+                                    info.versionName,
+                                    soFar,
+                                    total.takeIf { it > 0 },
+                                )
+                                false
+                            }
+                        }
+                    } ?: true
+                }.getOrDefault(true)
+                if (terminal) break
+                delay(500)
+            }
+        }
+
+    /**
+     * v0.3.12's pre-flight: decides whether the system installer will accept
+     * this APK over the running build BEFORE it is handed over — Android
+     * rejects an older versionCode (INSTALL_FAILED_VERSION_DOWNGRADE) and a
+     * different signing key (INSTALL_FAILED_UPDATE_INCOMPATIBLE), both shown
+     * to the user as a bare "App not installed". Never blocks on a parse
+     * failure: when the archive cannot be read, the version NAMES decide.
+     */
+    private suspend fun rollbackInstallBlock(
+        apk: File,
+        target: UpdateInfo,
+        apkInDownloads: Boolean,
+    ): RollbackBlocked? = withContext(Dispatchers.IO) {
+        val pm = appContext.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val installed = runCatching { pm.getPackageInfo(appContext.packageName, flags) }.getOrNull()
+        val archive = runCatching {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apk.absolutePath, flags)
+        }.getOrNull()
+
+        val downgrade = if (installed != null && archive != null) {
+            versionCodeOf(archive) < versionCodeOf(installed)
+        } else {
+            // Archive unreadable: trust the names the catalog reported.
+            target.versionName != currentVersion && !GithubReleases.isNewer(currentVersion, target.versionName)
+        }
+
+        if (downgrade) {
+            return@withContext RollbackBlocked(target.versionName, RollbackBlockReason.DOWNGRADE, apkInDownloads)
+        }
+
+        val archiveSignatures = signaturesOf(archive)
+        val installedSignatures = signaturesOf(installed)
+        if (archiveSignatures.isNotEmpty() && installedSignatures.isNotEmpty() &&
+            archiveSignatures.toSet().intersect(installedSignatures.toSet()).isEmpty()
+        ) {
+            return@withContext RollbackBlocked(target.versionName, RollbackBlockReason.SIGNATURE, apkInDownloads)
+        }
+        null
+    }
+
+    private fun versionCodeOf(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+
+    private fun signaturesOf(info: PackageInfo?): List<Signature> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info?.signingInfo?.apkContentsSigners?.toList().orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            info?.signatures?.toList().orEmpty()
+        }
 
     private fun updateDir(): File = File(appContext.filesDir, "updates")
 
