@@ -4,6 +4,78 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.11] — 2026-12-04
+
+The design-system release with a rollback escape hatch. Settings gained a
+**Roll back oneCR** area that lists every release ever published on GitHub
+and installs any of them — behind two warnings, because a downgrade is the
+one update you can't undo. A full UI/UX sweep then closed every part of the
+app that still drew outside the shared design system: headers, chips, icon
+tiles, radii and title weights are now one language on every screen.
+
+### Added
+- **Roll back oneCR (Settings → Version)**: the last stop on the settings
+  page opens a bottom sheet with every published release — fetched from the
+  GitHub REST list (up to 100 releases) with a quota-free web-page fallback,
+  cached after the first load. The installed version is marked, the newest
+  carries a "Latest" chip, and any other row downloads through the same
+  pipeline as the update flow: live kB progress, Try-again on failure, and
+  the APK handed to the system installer when it lands. Android will refuse
+  to downgrade over a newer install; the warnings explain that before you
+  spend the download.
+- **Two-step rollback confirmation**: picking an older version first shows
+  what a downgrade costs — re-introduced bug fixes, data written by newer
+  versions, and Android's downgrade block (uninstall first, which deletes
+  all local data) — then a second, deliberately plain dialog asks for the
+  final decision with a destructive red **Yes, roll back** button. Newer
+  versions picked by mistake get a milder variant of the same flow.
+- **Shared pill chips**: `KindChip` (the call/voip/bridge/service/error
+  badges) and `PillChip` (Latest / Installed / M4 / version tags) moved to
+  `core/designsystem`, replacing four private copies that had drifted apart
+  in padding and text size — dashboard, event log, notification center and
+  About now draw one identical chip.
+- **Rollback download "done" state**: the sheet's progress card used to
+  vanish the instant the download completed; it now shows "Downloaded —
+  opening the installer…" until the system installer is on screen.
+
+### Fixed
+- **Permission counts could lie**: the dashboard's "Permissions" tile and
+  the settings row hardcoded "of 5" — any future sixth grant would have
+  shown a wrong total forever. Both now derive from
+  `PermissionSnapshot.grantTotal / grantedCount`.
+- **Onboarding keyboard overlap**: edge-to-edge drawing could park the
+  wizard's Continue button under the keyboard or the gesture bar; the
+  footer now lifts with `imePadding` + `navigationBarsPadding`.
+- **Markdown links kept a color outside the theme**: they tint from the
+  scheme's primary now, in light and dark.
+- **Rollback sheet on a phone with no releases**: "GitHub answered but no
+  published release carries an APK" is its own state, distinct from a
+  network failure, with a working Try again.
+
+### Changed
+- **Design-system sweep — every screen now draws from one kit:**
+  - Event log and Permission center headers use the bold titleLarge title
+    over a divider that the About page and notification center set as the
+    sub-page pattern; the two screens still using a quieter headlineSmall
+    row were the last holdouts.
+  - The update page's "What's new" label is the shared uppercase section
+    header; the hero card matches the dashboard/About radius (20 dp) and
+    the notes card respects the 8 dp interior-padding floor.
+  - The dashboard hero's interior padding and the brand logo's corner
+    ratio now match the About and update heroes — the logo rounds the same
+    everywhere it appears.
+  - About rows lead with the tonal IconTile every other link row uses,
+    and its version chips are the shared pill.
+  - Notification center and the setup wizard draw their icon tiles from
+    the shared component instead of private 38 dp clones.
+  - Settings link and future-card titles are SemiBold like every other
+    card title.
+  - Directional icons (List, OpenInNew) switched to their automirrored
+    variants for right-to-left correctness.
+  - The unused `StatusCard` component (superseded by StatTile) is gone.
+- Version bumped to 0.3.11 (versionCode 19); release notes kept under
+  `docs/release-notes/`.
+
 ## [0.3.10] — 2026-12-03
 
 The update-page release. "What's new" finally renders the GitHub release
