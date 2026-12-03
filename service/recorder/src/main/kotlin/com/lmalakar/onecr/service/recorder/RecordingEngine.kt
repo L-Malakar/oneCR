@@ -259,9 +259,19 @@ class RecordingEngine(
         } catch (t: Throwable) {
             // A source opened but never claimed is ours to close.
             opened?.let { runCatching { it.close() } }
-            // A claim that later failed (journal/service/…) releases the slot.
+            // v0.3.10: distinguish losing the session-claim race from a real
+            // failure. A fast VoIP + cellular double-trigger used to make the
+            // loser publish UiState.Failed, clobbering the WINNER's Recording
+            // state for the whole call. The loser logs quietly and cleans its
+            // empty session dir instead of touching the shared state.
+            val lostClaim = synchronized(sessionLock) { claimed == null && session != null }
             synchronized(sessionLock) {
                 if (claimed != null && session === claimed) session = null
+            }
+            if (lostClaim) {
+                runCatching { dir.deleteRecursively() }
+                log(EventLogEntry.KIND_ERROR, "Recording start skipped — a recording is already active")
+                return Result.failure(t)
             }
             return failSession(id, dir, t)
         }
