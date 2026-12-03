@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lmalakar.onecr.update.DownloadState
 import com.lmalakar.onecr.update.UpdateInfo
+import com.lmalakar.onecr.core.designsystem.component.MarkdownText
 import com.lmalakar.onecr.core.designsystem.component.SectionHeader
 
 /** Show the Read-more control above this many characters / lines. */
@@ -264,9 +265,10 @@ fun UpdateScreen(
                     )
                     Spacer(modifier = Modifier.size(8.dp))
                     Text(
-                        text = when (downloadState) {
+                        text = when (val state = downloadState) {
                             is DownloadState.Done -> "Install"
-                            is DownloadState.Running -> "Downloading…"
+                            is DownloadState.Running ->
+                                state.versionName?.let { "Downloading v$it…" } ?: "Downloading…"
                             else -> "Download & install"
                         },
                     )
@@ -424,7 +426,10 @@ private fun DownloadProgressRow(state: DownloadState.Running) {
                 )
                 Spacer(modifier = Modifier.size(8.dp))
                 Text(
-                    text = if (pct != null) "Downloading… ${(pct * 100).toInt()}%" else "Downloading…",
+                    text = when (val v = state.versionName) {
+                        null -> if (pct != null) "Downloading… ${(pct * 100).toInt()}%" else "Downloading…"
+                        else -> if (pct != null) "Downloading v$v… ${(pct * 100).toInt()}%" else "Downloading v$v…"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                 )
                 Spacer(modifier = Modifier.weight(1f))
