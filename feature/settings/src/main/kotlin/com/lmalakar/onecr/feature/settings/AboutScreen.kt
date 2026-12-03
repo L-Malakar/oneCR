@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -100,7 +101,11 @@ fun AboutScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            // v0.3.10: this page renders OUTSIDE the shell Scaffold, edge to
+            // edge — the list used to end under the system navigation buttons
+            // (back/home/recents) with no way to reach the last rows.
+            .navigationBarsPadding(),
     ) {
         TopAppBar(
             title = {
