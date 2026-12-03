@@ -108,28 +108,46 @@ class VoipPcmSource(
             throw IOException("playback capture source not initialized")
         }
         playbackRecord = playback
-        playbackWav = WavWriter.create(File(rawDir, StorageLayout.PLAYBACK_STREAM), sampleRateHz, channels = 1)
-
-        // Path 2 — the microphone (optional: RECORD_AUDIO may be declined, and
-        // some devices silence it while the VoIP app captures — degrade, never fail).
+        // v0.3.10: everything after this point can throw (disk-full WavWriter,
+        // revoked RECORD_AUDIO) — release what is already open before letting
+        // the constructor propagate, or the playback AudioRecord keeps the
+        // capture session held until process death.
+        var playbackWriter: WavWriter? = null
         var mic: AudioRecord? = null
         var micWriter: WavWriter? = null
-        if (micEnabled) {
-            val candidate = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRateHz,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuffer,
-            )
-            if (candidate.state == AudioRecord.STATE_INITIALIZED) {
-                mic = candidate
-                micWriter = WavWriter.create(File(rawDir, StorageLayout.MIC_STREAM), sampleRateHz, channels = 1)
-            } else {
-                candidate.release()
-                onNote("microphone unavailable — recording the playback path only")
+        try {
+            playbackWriter = WavWriter.create(File(rawDir, StorageLayout.PLAYBACK_STREAM), sampleRateHz, channels = 1)
+
+            // Path 2 — the microphone (optional: RECORD_AUDIO may be declined, and
+            // some devices silence it while the VoIP app captures — degrade, never fail).
+            if (micEnabled) {
+                val candidate = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRateHz,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuffer,
+                )
+                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    mic = candidate
+                    micWriter = WavWriter.create(File(rawDir, StorageLayout.MIC_STREAM), sampleRateHz, channels = 1)
+                } else {
+                    candidate.release()
+                    onNote("microphone unavailable — recording the playback path only")
+                }
             }
+        } catch (t: Throwable) {
+            runCatching { playback.release() }
+            runCatching { playbackWriter?.finalize() }
+            runCatching { playbackWriter?.close() }
+            runCatching { mic?.release() }
+            runCatching { micWriter?.finalize() }
+            runCatching { micWriter?.close() }
+            throw t
         }
+        // Safe: the catch above rethrows, so reaching this line means both
+        // writers were created successfully.
+        playbackWav = playbackWriter!!
         micRecord = mic
         micWav = micWriter
 
