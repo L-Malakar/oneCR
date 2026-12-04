@@ -10,14 +10,14 @@
 
 Your calls never leave your phone. No accounts, no cloud, no telemetry — just a clean recording library with local whisper.cpp transcription and llama.cpp summaries.
 
-<a href="https://github.com/L-Malakar/oneCR/releases/download/0.3.12/oneCR-v0.3.12.apk">
-<img src="https://img.shields.io/badge/Download-oneCR%20v0.3.12%20APK-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download oneCR v0.3.12 APK" />
+<a href="https://github.com/L-Malakar/oneCR/releases/download/0.3.13/oneCR-v0.3.13.apk">
+<img src="https://img.shields.io/badge/Download-oneCR%20v0.3.13%20APK-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download oneCR v0.3.13 APK" />
 </a>
 
 [![Build status](https://github.com/L-Malakar/oneCR/actions/workflows/android.yml/badge.svg)](https://github.com/L-Malakar/oneCR/actions/workflows/android.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%208%2B%20%28arm64%29-green)](README.md)
-[![Version](https://img.shields.io/badge/version-0.3.12-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.13-orange)](CHANGELOG.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 </div>
@@ -53,7 +53,8 @@ Your calls never leave your phone. No accounts, no cloud, no telemetry — just 
 | **What's new as GitHub renders it** — release notes in the update page are real markdown now: headings, bold/italic, links, lists, code blocks — with a Read more / Show less control so long notes never dump a wall of text at once | **v0.3.10** |
 | **Rate-limit-proof checks with a 30 s budget** — a quota-free ATOM feed supplies the version and the full notes when the REST API is throttled; the whole chain fails fast instead of serial-timeouting for ~100 s | **v0.3.10** |
 | **A check that never gives up early** — the updater queries five sources before conceding (API latest → API list → the releases ATOM feed → CDN latest page → CDN releases page), survives `/releases/latest`'s draft/prerelease/stale-404 blind spots, and tells the truth about why a check failed: "no published release" is no longer mislabeled as a network error | **v0.3.8 / v0.3.10** |
-| **Roll back oneCR from Settings — and complete it** — Settings → Version lists every release ever published on GitHub with a **More** button that renders each version's notes as markdown; the download bar names its version, and when Android refuses the install (an older versionCode or a different signing key — the old "App not installed" dead end), the sheet explains the rule, prices the uninstall honestly, and walks the uninstall-and-reinstall route with the APK waiting in Downloads — all behind a two-step warning, because downgrades are the one update you can't undo | **v0.3.11 / v0.3.12** |
+| **Roll back oneCR from Settings — pick the way, and complete it** — Settings → Version lists every release ever published on GitHub with a **More** button that renders each version's notes as markdown; the download bar names its version; a downgrade now asks **HOW** it should run — **Helper app** (a bundled 26 kB companion uninstalls oneCR, then opens the old installer by itself), **Manual** (APK waits in Downloads, oneCR offers the uninstall, you tap the file), or **Direct** (raw installer hand-off, kept for testing) — all behind a two-step warning, because downgrades are the one update you can't undo | **v0.3.11–v0.3.13** |
+| **Uninstall oneCR — a real uninstaller in-app** — Settings → Danger zone → Uninstall oneCR: three warning dialogs (what is deleted, a last reminder that nothing can be recovered, the final ask), then Android's own uninstall dialog removes the app and every byte of its data | **v0.3.13** |
 | **One design system, enforced** — shared kind/pill chips, icon tiles, section headers and sub-page headers promoted to `core/designsystem`; every screen draws the same shapes instead of four drifting private copies | **v0.3.11** |
 | **A wire protocol that matches adbd** — the embedded-ADB codec verified against the AOSP sources: little-endian `amessage`, `magic = command ^ 0xffffffff`, checksum semantics per `A_VERSION_SKIP_CHECKSUM`, the correct `_adb-tls-*` mDNS types; SPAKE2, the pairing header, HKDF and the TLS exporter label verified byte-exact against BoringSSL and `pairing_connection.cpp`; socket leaks on every failure path closed | **v0.3.9** |
 | **The audit that made recordings real** — the journal finalize path, the capture-session race, the mixer's dead-path stall, the API-31-only cellular callback on Android 8–10, call-waiting direction, and the two capture switches that moved nothing are all fixed; the capture diagnostics card gained a **live input-level meter** | **v0.3.9** |
@@ -65,7 +66,7 @@ Your calls never leave your phone. No accounts, no cloud, no telemetry — just 
 | Local export (TXT / SRT / VTT / MD / JSON / audio) | M4 |
 | Model manager (download with checksum verification, or sideload via SAF) | M5 |
 
-**v0.3.12 makes the rollback feature actually complete the install; v0.3.11 added the escape hatch and unified the design system; v0.3.10 polished the updater; v0.3.9 was the full-code audit.** Cellular calls capture through the
+**v0.3.13 turns the rollback's forced uninstall into three user-picked ways (helper app / manual / direct) and adds a full in-app uninstaller; v0.3.12 made the rollback feature actually complete the install; v0.3.11 added the escape hatch and unified the design system; v0.3.10 polished the updater.** Cellular calls capture through the
 privileged shell bridge (v0.3.6 — auto-record on by default, Record now on the
 Dashboard, a capability probe in Settings). Internet calls record through
 the in-app dual-path mix (v0.3.7 — arm it in Settings → Capture, keep the
@@ -116,8 +117,8 @@ Grab `oneCR-v<version>.apk` from [Releases](https://github.com/L-Malakar/oneCR/r
 1. **Android 8.0 or newer is required to install** (API 26+). The embedded-ADB privilege bridge needs **Android 11+** — the app checks that at runtime and shows a clear message, instead of refusing to install.
 2. Allow **"Install unknown apps"** for the browser/file manager you install from (Settings → Apps → Special access → Install unknown apps).
 3. Download the APK with a **browser**, not a chat app — WhatsApp/Telegram re-encode or truncate APK attachments, which really does produce a "problem parsing the package" error. Check the file size against the release page before installing.
-4. **Updating from v0.3.x:** installs in place — the release keystore is stable from v0.3.0 onward (and versionCode 20 is higher). **Updating from v0.2.x or earlier:** that keystore was rotated at v0.3.0 (the previous one was lost with the build machine), so Android refuses an in-place update once — uninstall the old version first, then install v0.3.12. If you build from source with your own `.signing/` folder, updates install in place instead. From v0.3.4 on, the app's built-in updater can carry you to every future release by itself.
-5. Verify the download if the installer says the package is corrupt: compare the file's SHA-256 with the one printed on the release page (`certutil -hashfile oneCR-v0.3.12.apk SHA256` on Windows). A truncated download is the most common cause of that error.
+4. **Updating from v0.3.x:** installs in place — the release keystore is stable from v0.3.0 onward (and versionCode 21 is higher). **Updating from v0.2.x or earlier:** that keystore was rotated at v0.3.0 (the previous one was lost with the build machine), so Android refuses an in-place update once — uninstall the old version first, then install v0.3.13. If you build from source with your own `.signing/` folder, updates install in place instead. From v0.3.4 on, the app's built-in updater can carry you to every future release by itself.
+5. Verify the download if the installer says the package is corrupt: compare the file's SHA-256 with the one printed on the release page (`certutil -hashfile oneCR-v0.3.13.apk SHA256` on Windows). A truncated download is the most common cause of that error.
 6. Some OEM ROMs (MIUI/ColorOS) block sideloads under "Install via USB" or Play Protect warnings — approve the install when prompted or temporarily disable Play Protect scanning (details in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
 
 ## Setting up the embedded ADB bridge
@@ -135,6 +136,8 @@ Constraints (same as every embedded-ADB recorder): Developer options stay enable
 ## FAQ
 
 **Does oneCR record calls yet?** Yes. Cellular calls record through the privileged shell bridge since v0.3.6 (auto-record is on by default). Internet calls (WhatsApp etc.) record since v0.3.7 through the armed MediaProjection + microphone mix — with honest limits: Android never exposes another app's voice stream to playback capture, so the far end reaches the mix acoustically (speakerphone recommended) and some devices silence the mic while the VoIP app itself captures. The roadmap is [docs/ROADMAP.md](docs/ROADMAP.md).
+
+**What changed in v0.3.13?** Three things. **The rollback gained a way-chooser:** an older version can only come back after an uninstall (Android's rule), so after the two warnings oneCR now asks WHO runs that uninstall — the **Helper app** (a tiny second app, bundled inside the main APK at 26 kB, that saves the old APK in its own storage, uninstalls oneCR, then opens the old installer by itself — the most automatic route), the **Manual** way (the APK waits in Downloads; oneCR offers the uninstall; you tap the file or the download notification afterwards), or **Direct install** (the raw installer hand-off, kept as a test harness — expect "App not installed" on a true downgrade). The helper installs once from the sheet and stays for future rollbacks. **An uninstaller moved in:** Settings → Danger zone → Uninstall oneCR runs three warning dialogs (exactly what gets deleted, a last reminder that nothing can be recovered, the final ask) before Android's own uninstall dialog removes the app and all its data. **A manual-route upgrade:** the blocked-install card gained **Open Downloads** and a one-tap "do it with the helper instead" switch. Full history: [CHANGELOG.md](CHANGELOG.md).
 
 **What changed in v0.3.12?** The rollback feature completes: v0.3.11 could download any published version but older APKs died on Android's "App not installed" error. Now every rollback is pre-flighted (versionCode + signing certificates, before any installer opens); a blocked install renders a guided card that explains the rule, prices the uninstall honestly (all recordings and settings — app-private storage), and offers **Uninstall & continue** in one tap, with the APK already saved to the public Downloads folder and the system's "oneCR v<x> downloaded" notification surviving the uninstall. Every version row gained a **More** button that renders its release notes as GitHub-style markdown, and the download bars (sheet, update page, system notification) all name their version. Full history: [CHANGELOG.md](CHANGELOG.md).
 
