@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.List
@@ -60,6 +61,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -169,15 +172,24 @@ fun SettingsScreen(
     onRerunOnboarding: () -> Unit,
     // v0.3.11: the rollback area — catalog + progress live in :app's
     // UpdateCoordinator and arrive here as mapped UI models. v0.3.12 adds
-    // the blocked-install card and its two callbacks.
+    // the blocked-install card and its two callbacks. v0.3.13 adds the
+    // rollback way-chooser and the helper's callbacks.
     rollbackCatalog: RollbackCatalogUi,
     rollbackProgress: RollbackProgressUi?,
     rollbackBlocked: RollbackBlockedUi?,
+    rollbackMethod: RollbackMethodUi?,
+    rollbackHelperInstalled: Boolean,
     onLoadRollbackVersions: (force: Boolean) -> Unit,
-    onRollbackTo: (RollbackVersionUi) -> Unit,
+    onRollbackTo: (RollbackVersionUi, RollbackMethodUi?) -> Unit,
     onRetryRollback: () -> Unit,
     onOpenRollbackInstaller: () -> Unit,
     onUninstallForRollback: () -> Unit,
+    onInstallRollbackHelper: () -> Unit,
+    onOpenHelperRollback: () -> Unit,
+    onOpenRollbackDownloads: () -> Unit,
+    onUseHelperForRollback: () -> Unit,
+    // v0.3.13: the standalone uninstaller (Danger zone section).
+    onUninstallApp: () -> Unit,
     currentVersion: String,
     modifier: Modifier = Modifier,
 ) {
@@ -247,11 +259,18 @@ fun SettingsScreen(
                 rollbackCatalog = rollbackCatalog,
                 rollbackProgress = rollbackProgress,
                 rollbackBlocked = rollbackBlocked,
+                rollbackMethod = rollbackMethod,
+                rollbackHelperInstalled = rollbackHelperInstalled,
                 onLoadRollbackVersions = onLoadRollbackVersions,
                 onRollbackTo = onRollbackTo,
                 onRetryRollback = onRetryRollback,
                 onOpenRollbackInstaller = onOpenRollbackInstaller,
                 onUninstallForRollback = onUninstallForRollback,
+                onInstallRollbackHelper = onInstallRollbackHelper,
+                onOpenHelperRollback = onOpenHelperRollback,
+                onOpenRollbackDownloads = onOpenRollbackDownloads,
+                onUseHelperForRollback = onUseHelperForRollback,
+                onUninstallApp = onUninstallApp,
                 currentVersion = currentVersion,
                 scrollState = rootScrollState,
                 modifier = modifier,
@@ -309,11 +328,18 @@ private fun RootSettings(
     rollbackCatalog: RollbackCatalogUi,
     rollbackProgress: RollbackProgressUi?,
     rollbackBlocked: RollbackBlockedUi?,
+    rollbackMethod: RollbackMethodUi?,
+    rollbackHelperInstalled: Boolean,
     onLoadRollbackVersions: (force: Boolean) -> Unit,
-    onRollbackTo: (RollbackVersionUi) -> Unit,
+    onRollbackTo: (RollbackVersionUi, RollbackMethodUi?) -> Unit,
     onRetryRollback: () -> Unit,
     onOpenRollbackInstaller: () -> Unit,
     onUninstallForRollback: () -> Unit,
+    onInstallRollbackHelper: () -> Unit,
+    onOpenHelperRollback: () -> Unit,
+    onOpenRollbackDownloads: () -> Unit,
+    onUseHelperForRollback: () -> Unit,
+    onUninstallApp: () -> Unit,
     currentVersion: String,
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
@@ -327,6 +353,10 @@ private fun RootSettings(
     // v0.3.11: the rollback sheet opens from the Version section at the end
     // of the list; the sheet itself self-loads the release catalog.
     var showRollbackSheet by rememberSaveable { mutableStateOf(false) }
+
+    // v0.3.13: the uninstaller's staged confirmations — 1 warning, 2 the
+    // reminder, 3 the final ask. 0 means the dialogs are all closed.
+    var uninstallStep by rememberSaveable { mutableStateOf(0) }
 
     Column(
         modifier = modifier
@@ -571,12 +601,26 @@ private fun RootSettings(
         // bottom sheet that lists every GitHub release, warns twice about a
         // downgrade, then downloads through the system DownloadManager and
         // walks a blocked install through the uninstall route (v0.3.12).
+        // v0.3.13: the way-chooser (helper / manual / direct) renders inside
+        // the sheet after the confirmations.
         SectionHeader("Version")
         SettingsLink(
             icon = Icons.Filled.History,
             title = "Roll back oneCR",
             detail = "Install any published release · current v$currentVersion",
             onClick = { showRollbackSheet = true },
+        )
+
+        // v0.3.13: the danger zone — a real uninstaller. Three stages of
+        // warnings (what is deleted, a reminder that nothing can be
+        // recovered, the final ask) before Android's own uninstall dialog
+        // opens; the system dialog is the last gate and does the deletion.
+        SectionHeader("Danger zone")
+        SettingsLink(
+            icon = Icons.Filled.DeleteForever,
+            title = "Uninstall oneCR",
+            detail = "Remove the app with all recordings and data",
+            onClick = { uninstallStep = 1 },
         )
     }
 
@@ -586,12 +630,104 @@ private fun RootSettings(
             progress = rollbackProgress,
             blocked = rollbackBlocked,
             currentVersion = currentVersion,
+            method = rollbackMethod,
+            helperInstalled = rollbackHelperInstalled,
             onLoadVersions = onLoadRollbackVersions,
             onRollbackTo = onRollbackTo,
             onRetryDownload = onRetryRollback,
             onOpenInstaller = onOpenRollbackInstaller,
             onUninstall = onUninstallForRollback,
+            onInstallHelper = onInstallRollbackHelper,
+            onOpenHelper = onOpenHelperRollback,
+            onOpenDownloads = onOpenRollbackDownloads,
+            onUseHelperInstead = onUseHelperForRollback,
             onDismiss = { showRollbackSheet = false },
+        )
+    }
+
+    // v0.3.13: the uninstaller's three gates. Each dialog is a full stop —
+    // Cancel is always equally reachable, and the destructive action only
+    // ever fires from the third, after two full screens of warnings.
+    when (uninstallStep) {
+        1 -> AlertDialog(
+            onDismissRequest = { uninstallStep = 0 },
+            icon = { Icon(imageVector = Icons.Filled.DeleteForever, contentDescription = null) },
+            title = { Text("Uninstall oneCR?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This removes oneCR completely, the way an app uninstaller does:")
+                    Text("\u2022 The app itself\n\u2022 Every recording — they live in oneCR's private storage\n\u2022 Settings, the event log, downloaded models and update files")
+                    Text(
+                        "Recordings you already exported elsewhere and APKs in your " +
+                            "Downloads folder survive.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = { Button(onClick = { uninstallStep = 2 }) { Text("Continue") } },
+            dismissButton = { TextButton(onClick = { uninstallStep = 0 }) { Text("Cancel") } },
+        )
+
+        2 -> AlertDialog(
+            onDismissRequest = { uninstallStep = 0 },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("Are you absolutely sure?") },
+            text = {
+                Text(
+                    "This is the last reminder before the point of no return. Uninstalling " +
+                        "permanently deletes every recording, every setting and the whole " +
+                        "event log. Nothing is backed up anywhere — once oneCR is gone, " +
+                        "none of it can be recovered.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = { uninstallStep = 3 }) { Text("Yes, I understand") }
+            },
+            dismissButton = {
+                TextButton(onClick = { uninstallStep = 0 }) { Text("Keep oneCR") }
+            },
+        )
+
+        3 -> AlertDialog(
+            onDismissRequest = { uninstallStep = 0 },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("Final confirmation") },
+            text = {
+                Text(
+                    "Tap \"Uninstall now\" and Android's own uninstall dialog appears. " +
+                        "Confirm it there, and oneCR plus all of its data is deleted. " +
+                        "If you only meant to try an older version, use Roll back oneCR " +
+                        "above instead.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        uninstallStep = 0
+                        onUninstallApp()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) { Text("Uninstall now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { uninstallStep = 0 }) { Text("Cancel") }
+            },
         )
     }
 }
