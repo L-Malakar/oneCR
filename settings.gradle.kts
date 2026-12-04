@@ -53,6 +53,11 @@ rootProject.name = "oneCR"
 
 include(":app")
 
+// v0.3.13: the one-activity second app that makes downgrades possible —
+// uninstalls oneCR, then opens the older version's installer while it is
+// still alive to do so. Its release APK is bundled into :app's assets.
+include(":rollback-helper")
+
 include(":core:common")
 include(":core:model")
 include(":core:designsystem")
