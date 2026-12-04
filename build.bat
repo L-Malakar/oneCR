@@ -155,6 +155,8 @@ if "%CLEAN%"=="1" (
 )
 echo [oneCR] Running Gradle: :app:%TASK%
 echo.
+REM v0.3.13: :app's asset merge depends on the rollback helper's export task,
+REM so a plain :app build already builds the helper and bundles its APK.
 call gradlew.bat :app:%TASK%
 if errorlevel 1 (
     echo.
