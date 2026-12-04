@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -101,6 +102,15 @@ data class RollbackProgressUi(
 enum class RollbackBlockReasonUi { DOWNGRADE, SIGNATURE }
 
 /**
+ * v0.3.13: the way the user picked for this rollback — mirrors :app's
+ * RollbackMethod. The chooser only appears for targets Android refuses (an
+ * older version): every route then ends in an uninstall, and the user picks
+ * WHO runs it and WHO opens the next installer. Forward installs keep the
+ * direct flow (no chooser, no uninstall needed).
+ */
+enum class RollbackMethodUi { HELPER, MANUAL, DIRECT }
+
+/**
  * A rollback Android will refuse in place (older versionCode, or a different
  * signing key). Rendered as the sheet's guided card: what happened, what the
  * uninstall costs, and where the APK waits.
@@ -128,6 +138,13 @@ data class RollbackBlockedUi(
  * and an install Android would refuse no longer dead-ends on the system's
  * "App not installed" dialog — the sheet explains the uninstall-and-reinstall
  * route and offers the uninstall in one tap.
+ *
+ * v0.3.13 turns that route into a choice: after the two warnings, a chooser
+ * lets the user pick HOW the downgrade is performed — the helper-app dance
+ * (a bundled second app uninstalls oneCR, then opens the installer itself,
+ * the most automatic way), the manual Downloads route (oneCR uninstalls,
+ * the user taps the APK afterwards), or the raw direct install kept as a
+ * test harness. The cards below render per chosen way.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,11 +153,17 @@ fun RollbackSheet(
     progress: RollbackProgressUi?,
     blocked: RollbackBlockedUi?,
     currentVersion: String,
+    method: RollbackMethodUi?,
+    helperInstalled: Boolean,
     onLoadVersions: (force: Boolean) -> Unit,
-    onRollbackTo: (RollbackVersionUi) -> Unit,
+    onRollbackTo: (RollbackVersionUi, RollbackMethodUi?) -> Unit,
     onRetryDownload: () -> Unit,
     onOpenInstaller: () -> Unit,
     onUninstall: () -> Unit,
+    onInstallHelper: () -> Unit,
+    onOpenHelper: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onUseHelperInstead: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     // The list loads itself the first time the sheet opens (and stays cached
@@ -150,6 +173,10 @@ fun RollbackSheet(
     // Two-step confirmation: the first dialog warns, the second asks again.
     var pending by remember { mutableStateOf<RollbackVersionUi?>(null) }
     var confirmingAgain by remember { mutableStateOf(false) }
+
+    // v0.3.13: the way-chooser state — only for targets Android refuses.
+    var choosingMethod by remember { mutableStateOf<RollbackVersionUi?>(null) }
+    var chosenMethod by remember { mutableStateOf(RollbackMethodUi.HELPER) }
 
     // v0.3.12: the release whose notes the More button opened.
     var notesFor by remember { mutableStateOf<RollbackVersionUi?>(null) }
@@ -175,7 +202,27 @@ fun RollbackSheet(
                 confirmingAgain = false
                 val target = chosen
                 pending = null
-                onRollbackTo(target)
+                // v0.3.13: a target Android will refuse (older version) gets
+                // the way-chooser — every route ends in an uninstall, and the
+                // user picks who runs it. Forward installs skip the chooser.
+                if (target.isNewer || target.isCurrent) {
+                    onRollbackTo(target, null)
+                } else {
+                    choosingMethod = target
+                }
+            },
+        )
+    }
+    choosingMethod?.let { target ->
+        RollbackMethodChooserDialog(
+            version = target,
+            currentVersion = currentVersion,
+            selected = chosenMethod,
+            onSelect = { chosenMethod = it },
+            onCancel = { choosingMethod = null },
+            onContinue = {
+                choosingMethod = null
+                onRollbackTo(target, chosenMethod)
             },
         )
     }
@@ -217,7 +264,7 @@ fun RollbackSheet(
             }
 
             // The download card for the confirmed rollback — progress, the
-            // installer hand-off, or the failure with a retry. When Android
+            // way's next step, or the failure with a retry. When Android
             // refuses the install, the guided card replaces it: the blind
             // "App not installed" dead end is v0.3.11 history. The version
             // list stays below, so switching versions stays one tap away.
@@ -226,12 +273,18 @@ fun RollbackSheet(
                     blocked = blocked,
                     currentVersion = currentVersion,
                     onUninstall = onUninstall,
+                    onUseHelperInstead = onUseHelperInstead,
+                    onOpenDownloads = onOpenDownloads,
                 )
             } else if (progress != null) {
                 RollbackProgressCard(
                     progress = progress,
+                    method = method,
+                    helperInstalled = helperInstalled,
                     onRetry = onRetryDownload,
                     onOpenInstaller = onOpenInstaller,
+                    onInstallHelper = onInstallHelper,
+                    onOpenHelper = onOpenHelper,
                 )
             }
 
@@ -454,8 +507,12 @@ private fun ReleaseNotesDialog(
 @Composable
 private fun RollbackProgressCard(
     progress: RollbackProgressUi,
+    method: RollbackMethodUi?,
+    helperInstalled: Boolean,
     onRetry: () -> Unit,
     onOpenInstaller: () -> Unit,
+    onInstallHelper: () -> Unit,
+    onOpenHelper: () -> Unit,
 ) {
     val pct = progress.totalBytes?.let { if (it > 0) progress.bytes.toFloat() / it else null }
     when {
@@ -503,41 +560,172 @@ private fun RollbackProgressCard(
             }
         }
 
-        progress.done -> Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-        ) {
-            // v0.3.11: the finished state finally renders something — before,
-            // the card vanished the instant the download completed and the
-            // sheet sat there silently until the installer appeared on top.
-            // v0.3.12: a relaunch button, for when the installer was
-            // dismissed and the APK needs handing over again.
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+        progress.done -> when {
+            // v0.3.13 helper way, helper missing: the one-time setup card —
+            // the helper APK is bundled in this build, no GitHub detour.
+            method == RollbackMethodUi.HELPER && !helperInstalled -> Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.History,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "One-time setup: install the rollback helper",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                     Text(
-                        text = if (progress.version != null) {
-                            "v${progress.version} downloaded — opening the installer…"
-                        } else {
-                            "Downloaded — opening the installer…"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "The v${progress.version.orEmpty()} APK is downloaded and waiting. The " +
+                            "helper is a tiny companion app that uninstalls oneCR, then " +
+                            "opens the v${progress.version.orEmpty()} installer by itself — Android only allows " +
+                            "a downgrade when a second app survives the uninstall.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(onClick = onInstallHelper) {
+                        Text("Install rollback helper")
+                    }
+                    Text(
+                        text = "The moment the helper is installed, the rollback continues " +
+                            "automatically — no second tap.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // v0.3.13 helper way, helper present: hand the APK over.
+            method == RollbackMethodUi.HELPER -> Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Ready — hand off to the rollback helper",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Text(
+                        text = "The helper will ask you to uninstall oneCR (Android deletes " +
+                            "the current build and all its data), then open the " +
+                            "v${progress.version.orEmpty()} installer on its own. You confirm both steps.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Button(onClick = onOpenHelper) {
+                        Text("Start rollback via helper")
+                    }
+                }
+            }
+
+            // v0.3.13 direct way: the raw installer hand-off, plus the hint
+            // that the system's "App not installed" is the expected refusal.
+            method == RollbackMethodUi.DIRECT -> Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = if (progress.version != null) {
+                                "v${progress.version} downloaded — opening the installer…"
+                            } else {
+                                "Downloaded — opening the installer…"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    TextButton(onClick = onOpenInstaller) { Text("Open installer") }
+                    Text(
+                        text = "Direct test: if Android answers \"App not installed\", it refused " +
+                            "the downgrade — that is the expected result. Roll back for real " +
+                            "with the Helper or Manual way.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
-                TextButton(onClick = onOpenInstaller) { Text("Open installer") }
+            }
+
+            else -> Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                // v0.3.11: the finished state finally renders something — before,
+                // the card vanished the instant the download completed and the
+                // sheet sat there silently until the installer appeared on top.
+                // v0.3.12: a relaunch button, for when the installer was
+                // dismissed and the APK needs handing over again.
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = if (progress.version != null) {
+                                "v${progress.version} downloaded — opening the installer…"
+                            } else {
+                                "Downloaded — opening the installer…"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    TextButton(onClick = onOpenInstaller) { Text("Open installer") }
+                }
             }
         }
 
@@ -585,6 +773,8 @@ private fun RollbackBlockedCard(
     blocked: RollbackBlockedUi,
     currentVersion: String,
     onUninstall: () -> Unit,
+    onUseHelperInstead: () -> Unit,
+    onOpenDownloads: () -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
     Surface(
@@ -666,12 +856,106 @@ private fun RollbackBlockedCard(
                     Spacer(modifier = Modifier.size(6.dp))
                     Text("Uninstall & continue")
                 }
-                TextButton(onClick = {
-                    runCatching { uriHandler.openUri(blocked.releaseUrl) }
-                }) { Text("Open GitHub") }
+                TextButton(onClick = onOpenDownloads) { Text("Open Downloads") }
             }
+            // v0.3.13: the manual way's escape hatch — the helper can take
+            // over with the same already-downloaded APK.
+            TextButton(onClick = onUseHelperInstead) {
+                Text("Prefer the helper app to do this automatically?")
+            }
+            TextButton(onClick = {
+                runCatching { uriHandler.openUri(blocked.releaseUrl) }
+            }) { Text("Open GitHub") }
         }
     }
+}
+
+/**
+ * v0.3.13: warning one of two — the way chooser. Shown right after the
+ * final rollback confirmation when the target is OLDER than the installed
+ * build (Android refuses that install outright, so an uninstall is coming
+ * no matter what; the user picks who runs it). The three ways mirror the
+ * coordinator's RollbackMethod and exist so each can be tested in turn.
+ */
+@Composable
+private fun RollbackMethodChooserDialog(
+    version: RollbackVersionUi,
+    currentVersion: String,
+    selected: RollbackMethodUi,
+    onSelect: (RollbackMethodUi) -> Unit,
+    onCancel: () -> Unit,
+    onContinue: () -> Unit,
+) {
+    val options = listOf(
+        Triple(
+            RollbackMethodUi.HELPER,
+            "Helper app (automatic)",
+            "A tiny companion app is installed first (bundled — no download). It " +
+                "uninstalls oneCR, then opens the v${version.version} installer BY ITSELF. " +
+                "Two confirmations, zero file hunting.",
+        ),
+        Triple(
+            RollbackMethodUi.MANUAL,
+            "Manual — Downloads folder",
+            "The v${version.version} APK stays in your Downloads. oneCR offers the uninstall " +
+                "right here; afterwards you tap the oneCR-v${version.version}.apk notification " +
+                "or the file in Downloads to install.",
+        ),
+        Triple(
+            RollbackMethodUi.DIRECT,
+            "Direct install (test)",
+            "Hands the APK straight to Android, no uninstall first. Expect \"App not " +
+                "installed\" — Android refuses downgrades. Kept so this way can be tested.",
+        ),
+    )
+    AlertDialog(
+        onDismissRequest = onCancel,
+        icon = { Icon(imageVector = Icons.Filled.History, contentDescription = null) },
+        title = { Text("How should the rollback run?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "v${version.version} is older than your v$currentVersion, so oneCR must be " +
+                        "uninstalled before Android accepts it. Pick who handles that:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+                options.forEach { (way, title, detail) ->
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(way) }
+                            .padding(vertical = 6.dp),
+                    ) {
+                        RadioButton(
+                            selected = selected == way,
+                            onClick = { onSelect(way) },
+                        )
+                        Column(modifier = Modifier.padding(start = 2.dp)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onContinue) { Text("Continue") }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        },
+    )
 }
 
 /**
@@ -701,11 +985,12 @@ private fun RollbackWarningDialog(
                     // v0.3.12: the flow no longer gambles on the installer —
                     // it names the uninstall up front, so the price is paid
                     // with eyes open, not discovered as an error screen.
+                    // v0.3.13: the warning hands over to a way-chooser.
                     Text(
                         "Android refuses to install an older version over a newer one, so " +
                             "this rollback uninstalls oneCR first — deleting all local data. " +
                             "The v${version.version} APK is saved to your Downloads folder and " +
-                            "the sheet walks you through the rest.",
+                            "you pick who runs the uninstall in the next step.",
                     )
                 } else {
                     Text("You are about to install a different version of oneCR.")
