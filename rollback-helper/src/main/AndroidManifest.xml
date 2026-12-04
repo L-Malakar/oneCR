@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    oneCR Rollback Helper (v0.3.13) — the tiny second app that makes a
+    DOWNGRADE physically possible on Android.
+
+    Android refuses to install an older oneCR APK over a newer installed
+    build (INSTALL_FAILED_VERSION_DOWNGRADE) — the only route is
+    uninstall-first, and an app cannot uninstall itself and then keep
+    running to open the installer afterwards. This helper can: oneCR saves
+    the rollback APK, hands it over through a granted content URI, and this
+    app then (1) uninstalls oneCR and (2) — still alive — opens the system
+    installer for the saved APK.
+
+    No INTERNET, no storage, no services, no data collection. It exists for
+    one dance and the user can uninstall it the moment oneCR is back.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Opens the system package installer for the saved rollback APK. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Triggers the system uninstall dialog for com.lmalakar.onecr. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+
+    <application
+        android:label="oneCR Rollback Helper"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:excludeFromRecents="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            Serves the saved rollback APK (filesDir/oneCR-rollback.apk) to the
+            system installer through a content URI — the same FileProvider
+            pattern oneCR uses for its own updates, without pulling in
+            androidx for the sake of one class.
+        -->
+        <provider
+            android:name=".ApkContentProvider"
+            android:authorities="com.lmalakar.onecr.rollbackhelper.apk"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+
+</manifest>
