@@ -77,6 +77,7 @@ import com.lmalakar.onecr.feature.settings.RollbackProgressUi
 import com.lmalakar.onecr.feature.settings.RollbackVersionUi
 import com.lmalakar.onecr.feature.settings.RollbackBlockedUi
 import com.lmalakar.onecr.feature.settings.RollbackBlockReasonUi
+import com.lmalakar.onecr.feature.settings.RollbackMethodUi
 import com.lmalakar.onecr.feature.settings.SettingsScreen
 import com.lmalakar.onecr.privilege.api.PrivilegeAction
 import com.lmalakar.onecr.privilege.api.PrivilegeMode
@@ -91,6 +92,7 @@ import com.lmalakar.onecr.update.DownloadState
 import com.lmalakar.onecr.update.ManualCheck
 import com.lmalakar.onecr.update.RollbackBlockReason
 import com.lmalakar.onecr.update.RollbackCatalog
+import com.lmalakar.onecr.update.RollbackMethod
 import com.lmalakar.onecr.update.UpdateCheck
 import com.lmalakar.onecr.update.UpdateInfo
 
@@ -176,6 +178,8 @@ fun OneCRApp(container: AppContainer) {
     val rollbackCatalogRaw by container.updateCoordinator.rollbackCatalog.collectAsState()
     val rollbackTarget by container.updateCoordinator.rollbackTarget.collectAsState()
     val rollbackBlockedRaw by container.updateCoordinator.rollbackBlocked.collectAsState()
+    val rollbackMethodRaw by container.updateCoordinator.rollbackMethod.collectAsState()
+    val helperInstalled by container.updateCoordinator.helperInstalled.collectAsState()
     val updateDownloadState by container.updateCoordinator.download.collectAsState()
 
     // Mapped onto the feature module's plain UI models — :feature:settings
@@ -212,6 +216,8 @@ fun OneCRApp(container: AppContainer) {
                 ?: "https://github.com/${GithubReleases.REPO}/releases",
         )
     }
+    // v0.3.13: the chosen rollback way, mapped for the sheet's cards.
+    val rollbackMethodUi = rollbackMethodRaw.toUiMethod()
 
     // v0.3.7: the VoIP arm state drives the Settings capture card.
     val voipArmed by container.recorder.voipArmed.collectAsState()
@@ -486,15 +492,25 @@ fun OneCRApp(container: AppContainer) {
                         rollbackCatalog = rollbackCatalogUi,
                         rollbackProgress = rollbackProgressUi,
                         rollbackBlocked = rollbackBlockedUi,
+                        rollbackMethod = rollbackMethodUi,
+                        rollbackHelperInstalled = helperInstalled,
                         onLoadRollbackVersions = { force ->
                             container.updateCoordinator.loadReleases(force)
                         },
-                        onRollbackTo = { version ->
-                            container.updateCoordinator.beginRollback(version.toUpdateInfo())
+                        onRollbackTo = { version, method ->
+                            container.updateCoordinator.beginRollback(
+                                version.toUpdateInfo(),
+                                method.toCoordinatorMethod(),
+                            )
                         },
                         onRetryRollback = container.updateCoordinator::retryRollback,
                         onOpenRollbackInstaller = container.updateCoordinator::launchInstaller,
                         onUninstallForRollback = container.updateCoordinator::uninstallCurrentVersion,
+                        onInstallRollbackHelper = container.updateCoordinator::installHelperNow,
+                        onOpenHelperRollback = container.updateCoordinator::handOffToHelper,
+                        onOpenRollbackDownloads = container.updateCoordinator::openDownloads,
+                        onUseHelperForRollback = container.updateCoordinator::switchToHelperRoute,
+                        onUninstallApp = container.updateCoordinator::uninstallCurrentVersion,
                         currentVersion = container.appInfo.versionName,
                         modifier = Modifier.padding(innerPadding),
                     )
@@ -663,3 +679,20 @@ private fun RollbackVersionUi.toUpdateInfo() = UpdateInfo(
     releaseUrl = releaseUrl,
     publishedAt = publishedAt,
 )
+
+// v0.3.13 — the rollback way's two-way mapping between :app's coordinator
+// enum and the feature module's UI enum (no reverse dependency).
+
+private fun RollbackMethod?.toUiMethod(): RollbackMethodUi? = when (this) {
+    RollbackMethod.HELPER -> RollbackMethodUi.HELPER
+    RollbackMethod.MANUAL -> RollbackMethodUi.MANUAL
+    RollbackMethod.DIRECT -> RollbackMethodUi.DIRECT
+    null -> null
+}
+
+private fun RollbackMethodUi?.toCoordinatorMethod(): RollbackMethod? = when (this) {
+    RollbackMethodUi.HELPER -> RollbackMethod.HELPER
+    RollbackMethodUi.MANUAL -> RollbackMethod.MANUAL
+    RollbackMethodUi.DIRECT -> RollbackMethod.DIRECT
+    null -> null
+}
