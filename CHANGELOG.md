@@ -4,6 +4,61 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.13] — 2026-12-04
+
+The release that makes the rollback's forced uninstall **chooseable** and
+gives the app a real **uninstaller**. Android refuses to install an older
+version over a newer one — the uninstall is not a bug, it is the rule — so
+v0.3.13 stops pretending there is one path and instead asks WHO runs that
+uninstall: a bundled second **helper app** that uninstalls oneCR and then
+opens the old installer by itself, the **manual** Downloads route, or the
+raw **direct** install kept as a test harness. A new **Danger zone**
+section adds a full in-app uninstaller behind three warnings.
+
+### Added
+- **The rollback way-chooser**: after the two downgrade warnings, a third
+  dialog picks HOW the rollback runs — every way downloads the chosen APK
+  through the system DownloadManager first; they differ in who handles the
+  uninstall Android forces:
+  - **Helper app (automatic)** — oneCR offers its bundled companion app
+    (`oneCR Rollback Helper`, ~26 kB, no internet permission, no services,
+    one activity). The helper copies the downloaded APK into its own
+    private storage, waits for the user's uninstall confirmation, and —
+    still alive after oneCR is gone — opens the system installer for the
+    old version by itself. The helper installs once (from the sheet, with
+    the hand-off resuming automatically when the user returns) and stays
+    for every future rollback.
+  - **Manual — Downloads folder** — no second app: the APK stays in the
+    public Downloads folder, the sheet offers the system uninstall in one
+    tap, and the download notification (or the file in Downloads) carries
+    the last mile.
+  - **Direct install (test)** — the raw v0.3.11 hand-off, no uninstall
+    first, no pre-flight: on a true downgrade Android answers with its
+    bare "App not installed" dialog, which is exactly what this way exists
+    to demonstrate. For same-or-newer versions it is the fastest path.
+- **Uninstall oneCR (Settings → Danger zone)** — a real uninstaller after
+  the Version section: warning one lists exactly what Android deletes (the
+  app, every recording in its private storage, settings, the event log,
+  downloaded models), warning two is the last reminder that nothing is
+  backed up and nothing can be recovered, warning three is the final ask —
+  and then Android's own uninstall dialog performs the deletion. Cancel is
+  reachable at every stage; the destructive action only exists on the
+  third dialog.
+- **The rollback helper ships inside the main APK** (`:rollback-helper`
+  module, release APK bundled as an asset and wired into the build): the
+  helper way works offline, with no GitHub detour, and every rebuild of
+  oneCR carries a matching helper.
+
+### Fixed
+- **A downgrade no longer assumes one route**: the manual blocked card is
+  no longer the only answer to Android's refusal — the chooser offers all
+  three ways up front, and the blocked card gained **Open Downloads** plus
+  a one-tap **"prefer the helper app"** switch that reuses the same
+  already-downloaded APK.
+- **Forward/same-version installs keep the v0.3.12 flow** (pre-flight,
+  then the installer): the chooser only appears when the target is older
+  than the installed build, so nothing about normal updates changes.
+
 ## [0.3.12] — 2026-12-04
 
 The release that makes rollback **work**. v0.3.11 could download any
