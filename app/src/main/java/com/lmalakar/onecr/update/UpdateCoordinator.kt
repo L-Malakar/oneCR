@@ -2,6 +2,8 @@ package com.lmalakar.onecr.update
 
 import android.app.DownloadManager
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipDescription
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -68,6 +70,40 @@ enum class RollbackBlockReason {
 
     /** The APK is signed by a different key than the installed build. */
     SIGNATURE,
+}
+
+/**
+ * v0.3.13: how the user chose to perform a downgrade-style rollback. Android
+ * refuses an older versionCode outright, so every way ends in an uninstall
+ * somewhere — the ways differ in WHO runs the uninstall and WHO opens the
+ * next installer. The user picks one per rollback (v0.3.13's chooser) so the
+ * ways can be tested against each other on real hardware.
+ */
+enum class RollbackMethod {
+    /**
+     * The bundled oneCR Rollback Helper app does the dance: oneCR hands it
+     * the downloaded APK, the helper copies it into its own storage, waits
+     * for the user's uninstall confirmation, then — still alive — opens the
+     * installer for the old version by itself. The most automatic route.
+     */
+    HELPER,
+
+    /**
+     * No second app: the APK stays in the public Downloads folder, oneCR
+     * offers the system uninstall dialog directly, and the user opens the
+     * APK afterwards (the download notification or Downloads). Survives even
+     * when the helper cannot be installed.
+     */
+    MANUAL,
+
+    /**
+     * The raw v0.3.11 behavior kept for testing: hand the APK straight to
+     * the system installer. On a true downgrade Android refuses it with the
+     * bare "App not installed" dialog — exactly the dead end v0.3.12's
+     * pre-flight was built to explain — but for same-or-newer versions it
+     * is the fastest path. Offered so every way stays testable.
+     */
+    DIRECT,
 }
 
 /**
@@ -168,6 +204,25 @@ class UpdateCoordinator(
     private val _rollbackBlocked = MutableStateFlow<RollbackBlocked?>(null)
     val rollbackBlocked: StateFlow<RollbackBlocked?> = _rollbackBlocked.asStateFlow()
 
+    /**
+     * v0.3.13: the way the user picked for the current rollback. `null`
+     * means no choice was needed (the target is same-or-newer — no chooser
+     * is shown) and the flow keeps the v0.3.12 pre-flight behavior.
+     */
+    private val _rollbackMethod = MutableStateFlow<RollbackMethod?>(null)
+    val rollbackMethod: StateFlow<RollbackMethod?> = _rollbackMethod.asStateFlow()
+
+    /**
+     * v0.3.13: whether the oneCR Rollback Helper app is installed — the
+     * sheet's helper-way cards read it. Refreshed on resume.
+     */
+    private val _helperInstalled = MutableStateFlow(false)
+    val helperInstalled: StateFlow<Boolean> = _helperInstalled.asStateFlow()
+
+    /** True while the helper's installer is open and the hand-off is pending. */
+    @Volatile
+    private var awaitingHelperInstall = false
+
     /** The live system download ID while a rollback streams via DownloadManager. */
     @Volatile
     private var rollbackDmId: Long? = null
@@ -181,8 +236,14 @@ class UpdateCoordinator(
             .getOrDefault(false)
     }
 
+    /** v0.3.13: re-checks whether the rollback helper is installed. */
+    fun refreshHelperInstalled() {
+        _helperInstalled.value = isHelperInstalled()
+    }
+
     init {
         refreshInstallGrant()
+        refreshHelperInstalled()
     }
 
     /** True after the user tapped Update but lacked the install grant. */
@@ -315,7 +376,24 @@ class UpdateCoordinator(
         refreshInstallGrant()
         if (awaitingInstallGrant && canInstallApks()) {
             awaitingInstallGrant = false
-            if (_download.value is DownloadState.Idle) startDownload()
+            if (_download.value is DownloadState.Idle) {
+                startDownload()
+            } else if (_rollbackMethod.value == RollbackMethod.HELPER && !isHelperInstalled()) {
+                // v0.3.13: the helper's installer was waiting on this grant —
+                // opening it was interrupted by the permission screen, so
+                // resume it the moment the grant lands.
+                installHelperNow()
+            }
+        }
+        // v0.3.13: the helper just came back installed after oneCR opened its
+        // installer — hand the waiting APK over without a second tap.
+        if (awaitingHelperInstall && isHelperInstalled()) {
+            awaitingHelperInstall = false
+            if (_download.value is DownloadState.Done &&
+                _rollbackMethod.value == RollbackMethod.HELPER
+            ) {
+                handOffToHelper()
+            }
         }
     }
 
@@ -367,7 +445,9 @@ class UpdateCoordinator(
     private fun clearRollbackState() {
         _rollbackTarget.value = null
         _rollbackBlocked.value = null
+        _rollbackMethod.value = null
         rollbackDmId = null
+        awaitingHelperInstall = false
     }
 
     private suspend fun downloadApk(info: UpdateInfo, rollback: Boolean = false) {
@@ -435,13 +515,22 @@ class UpdateCoordinator(
             // installer is handed a file it may refuse (the v0.3.11 "App not
             // installed" dead end). Updates are always newer — install away.
             if (rollback) {
-                // Legacy in-app fallback: the APK sits in filesDir, which the
-                // uninstall deletes — the blocked card says so accordingly.
-                val block = rollbackInstallBlock(target, info, apkInDownloads = false)
-                if (block != null) {
-                    _rollbackBlocked.value = block
-                } else {
-                    launchInstaller()
+                // Legacy in-app fallback (system DownloadManager refused):
+                // the APK sits in filesDir, which the uninstall deletes. The
+                // helper way still works from here — the hand-off grant is
+                // valid while oneCR is alive to serve the URI. Direct keeps
+                // its raw behavior; manual keeps the v0.3.12 pre-flight.
+                when (_rollbackMethod.value) {
+                    RollbackMethod.DIRECT -> launchInstaller()
+                    RollbackMethod.HELPER -> handOffToHelper()
+                    else -> {
+                        val block = rollbackInstallBlock(target, info, apkInDownloads = false)
+                        if (block != null) {
+                            _rollbackBlocked.value = block
+                        } else {
+                            launchInstaller()
+                        }
+                    }
                 }
             } else {
                 launchInstaller()
@@ -530,11 +619,17 @@ class UpdateCoordinator(
 
     /**
      * Downloads the confirmed release through the SYSTEM DownloadManager
-     * (v0.3.12) into the public Downloads folder, then either hands the APK
-     * to the installer or — when Android would refuse it (older versionCode,
-     * different signing key) — raises [rollbackBlocked] so the sheet walks
-     * the user through the uninstall-and-reinstall route instead of dying on
-     * the system's "App not installed" dialog.
+     * (v0.3.12) into the public Downloads folder, then routes the finished
+     * APK by the way the user picked (v0.3.13):
+     *
+     *   - DIRECT: straight to the system installer, no pre-flight — the raw
+     *     v0.3.11 behavior kept for testing (a true downgrade dies on the
+     *     system's "App not installed" dialog; that IS the test result).
+     *   - HELPER: handed to the oneCR Rollback Helper, which uninstalls
+     *     oneCR and then opens the installer itself (auto-installing the
+     *     helper first when it is missing).
+     *   - MANUAL / null: the v0.3.12 flow — pre-flight, and a blocked
+     *     install raises [rollbackBlocked] for the sheet's guided card.
      *
      * Why DownloadManager: the APK must outlive oneCR's own uninstall (the
      * rollback's one irreversible step), and the system download
@@ -542,12 +637,13 @@ class UpdateCoordinator(
      * uninstall, one tap away from installing the chosen version.
      * [claimDownload] still keeps a rollback and an update from racing.
      */
-    fun beginRollback(info: UpdateInfo) {
+    fun beginRollback(info: UpdateInfo, method: RollbackMethod? = null) {
         // A running download owns the slot — a second confirmation tap (or a
         // different version picked mid-download) must not hijack it.
         if (_download.value is DownloadState.Running) return
         _rollbackTarget.value = info
         _rollbackBlocked.value = null
+        _rollbackMethod.value = method
         if (claimDownload()) {
             scope.launch {
                 runRollbackDownload(info)
@@ -582,6 +678,157 @@ class UpdateCoordinator(
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
+    }
+
+    // ------------------------------------------------------------------
+    // v0.3.13 — the rollback ways
+    // ------------------------------------------------------------------
+
+    /** v0.3.13: is the oneCR Rollback Helper installed on this device? */
+    fun isHelperInstalled(): Boolean = runCatching {
+        appContext.packageManager.getPackageInfo(HELPER_PACKAGE, 0)
+        true
+    }.getOrDefault(false)
+
+    /**
+     * The helper way, step by step. When the helper is missing, its bundled
+     * APK is offered to the installer first (the user taps Install; the next
+     * resume hands off automatically). When it is present, the APK URI rides
+     * to the helper with a read grant — valid right now, while oneCR is
+     * alive to serve it — and the helper copies the APK into its own storage
+     * before anything is uninstalled.
+     */
+    fun handOffToHelper() {
+        val target = _rollbackTarget.value ?: return
+        if (!isHelperInstalled()) {
+            installHelperNow()
+            return
+        }
+        val uri = rollbackApkUri()
+        if (uri == null) {
+            _download.value = DownloadState.Failed("rollback APK unavailable for the helper")
+            return
+        }
+        val ok = runCatching {
+            appContext.startActivity(
+                Intent()
+                    .setClassName(HELPER_PACKAGE, "$HELPER_PACKAGE.MainActivity")
+                    .putExtra(HELPER_EXTRA_VERSION, target.versionName)
+                    .putExtra(HELPER_EXTRA_APK_URI, uri.toString())
+                    .setClipDataAndGrant(uri)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.isSuccess
+        if (!ok) {
+            _download.value = DownloadState.Failed("could not open the rollback helper")
+        }
+    }
+
+    /**
+     * Installs the bundled helper APK (assets/oneCR-rollback-helper.apk)
+     * through the same content-URI installer hand-off the update flow uses.
+     * One-time setup: afterwards the helper stays installed for every
+     * future rollback.
+     */
+    fun installHelperNow() {
+        if (!canInstallApks()) {
+            awaitingInstallGrant = true
+            runCatching {
+                appContext.startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                        .setData(Uri.parse("package:${appContext.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            return
+        }
+        awaitingHelperInstall = true
+        scope.launch {
+            val apk = withContext(Dispatchers.IO) {
+                runCatching {
+                    updateDir().mkdirs()
+                    val out = File(updateDir(), HELPER_ASSET_NAME)
+                    appContext.assets.open(HELPER_ASSET_PATH).use { input ->
+                        out.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    out
+                }.getOrNull()
+            }
+            if (apk == null || apk.length() == 0L) {
+                _download.value = DownloadState.Failed("helper APK missing from this build")
+                return@launch
+            }
+            val uri = runCatching {
+                FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", apk)
+            }.getOrNull()
+            if (uri == null) {
+                _download.value = DownloadState.Failed("cannot share the helper APK")
+                return@launch
+            }
+            runCatching {
+                appContext.startActivity(
+                    Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(uri, APK_MIME)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.onFailure {
+                _download.value = DownloadState.Failed("could not open the helper installer")
+            }
+        }
+    }
+
+    /**
+     * One tap on the blocked card: drop the manual route and switch to the
+     * helper way with the same already-downloaded APK.
+     */
+    fun switchToHelperRoute() {
+        if (_rollbackTarget.value == null) return
+        _rollbackBlocked.value = null
+        _rollbackMethod.value = RollbackMethod.HELPER
+        handOffToHelper()
+    }
+
+    /** Opens the system Downloads list (the manual way's last mile). */
+    fun openDownloads() {
+        runCatching {
+            appContext.startActivity(
+                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+
+    /**
+     * Where the helper reads the rollback APK from: the system download's
+     * own URI (the DownloadProvider is a system service — the grant it
+     * carries stays valid even after oneCR's uninstall), falling back to
+     * oneCR's FileProvider for the legacy in-app download path.
+     */
+    private fun rollbackApkUri(): Uri? {
+        val id = rollbackDmId
+        if (id != null) {
+            val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            val dmUri = dm?.let { runCatching { it.getUriForDownloadedFile(id) }.getOrNull() }
+            if (dmUri != null) return dmUri
+        }
+        val apk = downloadedFile() ?: return null
+        return runCatching {
+            FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", apk)
+        }.getOrNull()
+    }
+
+    /**
+     * ClipData + grant flags: FLAG_GRANT_READ_URI_PERMISSION only covers the
+     * intent's data AND clip URIs together — putting the APK URI in ClipData
+     * is what actually hands the helper read access to it.
+     */
+    private fun Intent.setClipDataAndGrant(uri: Uri): Intent = apply {
+        clipData = ClipData(
+            ClipDescription("oneCR rollback APK", arrayOf(APK_MIME)),
+            ClipData.Item(uri),
+        )
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
     /** Opens the system installer for the finished DownloadManager APK. */
@@ -619,11 +866,24 @@ class UpdateCoordinator(
             val apk = publicRollbackApk(info)
             if (apk.exists() && apk.length() > 0L) {
                 _download.value = DownloadState.Done(apk.absolutePath)
-                val block = rollbackInstallBlock(apk, info, apkInDownloads = true)
-                if (block != null) {
-                    _rollbackBlocked.value = block
-                } else {
-                    launchRollbackInstaller()
+                when (_rollbackMethod.value) {
+                    // The raw test: no pre-flight, no rescue — whatever the
+                    // system installer answers IS the result of this way.
+                    RollbackMethod.DIRECT -> launchRollbackInstaller()
+
+                    // The helper owns the whole dance from here.
+                    RollbackMethod.HELPER -> handOffToHelper()
+
+                    // Manual (and the no-choice forward/same-version path):
+                    // pre-flight, guided card when Android would refuse.
+                    else -> {
+                        val block = rollbackInstallBlock(apk, info, apkInDownloads = true)
+                        if (block != null) {
+                            _rollbackBlocked.value = block
+                        } else {
+                            launchRollbackInstaller()
+                        }
+                    }
                 }
             } else {
                 _download.value = DownloadState.Failed("download did not complete")
@@ -798,5 +1058,22 @@ class UpdateCoordinator(
 
         /** How long the "You're on the latest version" line stays visible. */
         private const val MANUAL_CHECK_RESULT_MS = 5_000L
+
+        // ---- v0.3.13: the rollback helper -------------------------------
+
+        /** The second app that performs the uninstall-and-reinstall dance. */
+        const val HELPER_PACKAGE = "com.lmalakar.onecr.rollbackhelper"
+
+        /** Where the helper APK rides inside oneCR's own APK. */
+        const val HELPER_ASSET_PATH = "oneCR-rollback-helper.apk"
+
+        /** Its name once extracted into oneCR's updates directory. */
+        private const val HELPER_ASSET_NAME = "oneCR-rollback-helper.apk"
+
+        /** oneCR → helper extras (mirrored by MainActivity's constants). */
+        const val HELPER_EXTRA_VERSION = "com.lmalakar.onecr.rollbackhelper.extra.VERSION"
+        const val HELPER_EXTRA_APK_URI = "com.lmalakar.onecr.rollbackhelper.extra.APK_URI"
+
+        private const val APK_MIME = "application/vnd.android.package-archive"
     }
 }
