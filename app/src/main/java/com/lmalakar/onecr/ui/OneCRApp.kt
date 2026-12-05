@@ -85,7 +85,9 @@ import com.lmalakar.onecr.service.detection.CallDetectionService
 import com.lmalakar.onecr.service.detection.DetectionContract
 import com.lmalakar.onecr.ui.dashboard.DashboardScreen
 import com.lmalakar.onecr.ui.notifications.NotificationCenterScreen
+import com.lmalakar.onecr.ui.update.DiscontinuedScreen
 import com.lmalakar.onecr.ui.update.UpdateScreen
+import com.lmalakar.onecr.feature.settings.RollbackSheet
 import com.lmalakar.onecr.feature.settings.UpdateCheckUi
 import com.lmalakar.onecr.update.GithubReleases
 import com.lmalakar.onecr.update.DownloadState
@@ -181,6 +183,14 @@ fun OneCRApp(container: AppContainer) {
     val rollbackMethodRaw by container.updateCoordinator.rollbackMethod.collectAsState()
     val helperInstalled by container.updateCoordinator.helperInstalled.collectAsState()
     val updateDownloadState by container.updateCoordinator.download.collectAsState()
+
+    // v0.3.14: the Later probe, the forced discontinued page and the update
+    // page opened FROM it — plus the "Other versions" sheet the update page
+    // can now raise from anywhere (discontinued mode included).
+    val laterProbe by container.updateCoordinator.laterProbe.collectAsState()
+    val discontinued by container.updateCoordinator.discontinued.collectAsState()
+    val discontinuedUpdateVisible by container.updateCoordinator.discontinuedUpdateVisible.collectAsState()
+    var showVersionsSheet by rememberSaveable { mutableStateOf(false) }
 
     // Mapped onto the feature module's plain UI models — :feature:settings
     // cannot see the coordinator types (no reverse :app dependency).
@@ -614,11 +624,17 @@ fun OneCRApp(container: AppContainer) {
     // the notification center, About. It is composed LAST on purpose:
     // Compose draws later siblings on top, and an update outranks whatever
     // screen is showing — including the wizard.
+    //
+    // v0.3.14: the page also renders in FORCED mode, opened from the
+    // discontinued choices (no checkbox, no Later, an Other versions
+    // button); a probe running under Later greys the actions and spins the
+    // button while GitHub answers; and the "Do not remind me again"
+    // checkbox starts at the persisted choice.
     val updatePageVisible by container.updateCoordinator.pageVisible.collectAsState()
     val motionUpdate = LocalMotionEnabled.current
     updateInfo?.let { info ->
         AnimatedVisibility(
-            visible = updatePageVisible,
+            visible = updatePageVisible || discontinuedUpdateVisible,
             enter = if (motionUpdate) {
                 slideInHorizontally(tween(MOTION_ENTER_MS)) { it } + fadeIn(tween(MOTION_ENTER_MS))
             } else {
@@ -637,7 +653,9 @@ fun OneCRApp(container: AppContainer) {
                 canInstallApks = canInstallApks,
                 logoRes = R.drawable.ic_brand_logo,
                 onUpdate = { container.updateCoordinator.onUpdatePressed() },
-                onCancel = { container.updateCoordinator.dismissForSession() },
+                onLater = { dontRemindAgain ->
+                    container.updateCoordinator.onLaterPressed(dontRemindAgain)
+                },
                 onRetry = { container.updateCoordinator.retryDownload() },
                 onOpenReleasePage = {
                     runCatching {
@@ -650,8 +668,59 @@ fun OneCRApp(container: AppContainer) {
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
+                laterCheckInFlight = laterProbe,
+                discontinuedMode = discontinuedUpdateVisible,
+                onBackToChoices = { container.updateCoordinator.backToDiscontinuedChoices() },
+                onOpenOtherVersions = { showVersionsSheet = true },
+                remindersAlreadySuppressed = container.updateCoordinator.remindersSuppressed,
             )
         }
+    }
+
+    // v0.3.14: the forced discontinued page — the installed version is gone
+    // from GitHub, so Later is not on offer: delete oneCR (three warning
+    // gates, then Android's own uninstall dialog) or update to any
+    // still-published release. Rendered above the shell but below the update
+    // page it can raise, which covers it while the forced update is showing.
+    if (discontinued && !discontinuedUpdateVisible) {
+        DiscontinuedScreen(
+            currentVersion = container.appInfo.versionName,
+            onUninstall = { container.updateCoordinator.uninstallCurrentVersion() },
+            onUpdate = { container.updateCoordinator.showDiscontinuedUpdate() },
+            onRecheck = { container.updateCoordinator.recheckDiscontinued() },
+            recheckInFlight = laterProbe,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+
+    // v0.3.14: the update page's "Other versions" — the same rollback sheet
+    // the Settings page raises, lifted to the shell so it opens from the
+    // discontinued flow (and from the plain update page) anywhere in the app.
+    // A ModalBottomSheet draws in its own window, so it sits above both.
+    if (showVersionsSheet) {
+        RollbackSheet(
+            catalog = rollbackCatalogUi,
+            progress = rollbackProgressUi,
+            blocked = rollbackBlockedUi,
+            currentVersion = container.appInfo.versionName,
+            method = rollbackMethodUi,
+            helperInstalled = helperInstalled,
+            onLoadVersions = { force -> container.updateCoordinator.loadReleases(force) },
+            onRollbackTo = { version, method ->
+                container.updateCoordinator.beginRollback(
+                    version.toUpdateInfo(),
+                    method.toCoordinatorMethod(),
+                )
+            },
+            onRetryDownload = container.updateCoordinator::retryRollback,
+            onOpenInstaller = container.updateCoordinator::launchInstaller,
+            onUninstall = container.updateCoordinator::uninstallCurrentVersion,
+            onInstallHelper = container.updateCoordinator::installHelperNow,
+            onOpenHelper = container.updateCoordinator::handOffToHelper,
+            onOpenDownloads = container.updateCoordinator::openDownloads,
+            onUseHelperInstead = container.updateCoordinator::switchToHelperRoute,
+            onDismiss = { showVersionsSheet = false },
+        )
     }
 }
 
@@ -686,13 +755,11 @@ private fun RollbackVersionUi.toUpdateInfo() = UpdateInfo(
 private fun RollbackMethod?.toUiMethod(): RollbackMethodUi? = when (this) {
     RollbackMethod.HELPER -> RollbackMethodUi.HELPER
     RollbackMethod.MANUAL -> RollbackMethodUi.MANUAL
-    RollbackMethod.DIRECT -> RollbackMethodUi.DIRECT
     null -> null
 }
 
 private fun RollbackMethodUi?.toCoordinatorMethod(): RollbackMethod? = when (this) {
     RollbackMethodUi.HELPER -> RollbackMethod.HELPER
     RollbackMethodUi.MANUAL -> RollbackMethod.MANUAL
-    RollbackMethodUi.DIRECT -> RollbackMethod.DIRECT
     null -> null
 }
