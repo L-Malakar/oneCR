@@ -4,6 +4,68 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.14] — 2026-12-05
+
+The release that gives the update page a memory and the versions list a
+conscience. The updater now knows whether the build you are running is
+still **published on GitHub**: **Later** probes first, a published
+version skips, a **pulled** version locks the app into a forced
+delete-or-update choice. A **Do not remind me again** checkbox silences
+update announcements without ever silencing that safety probe. And the
+rollback sheet finally calls a forward install what it is: an **Update**.
+
+### Added
+- **"Do not remind me again" (update page)** — tick the checkbox and the
+  **Update & install** button greys out (only **Later** stays clickable);
+  press Later with it ticked and oneCR stops announcing updates for the
+  installed version — no auto page, no notification. Manual checks from
+  About → Check for updates still answer, and landing on a different
+  build (update or rollback) restores reminders automatically. The
+  checkbox starts at the persisted choice, so a manual revisit tells the
+  truth about what the app is already doing.
+- **Later probes GitHub before skipping** — is the version you are
+  running still on the releases list? Then skip for this session, as
+  before. Was it pulled? Later lands on the **discontinued** page
+  instead — skipping is not an offer a pulled build gets. The probe
+  fails open: an unreachable GitHub is treated as "still published", so
+  a flaky connection can never lock the user out.
+- **The discontinued page (forced)** — "v0.3.x is discontinued", with
+  exactly two exits:
+  - **Delete** — the full uninstaller treatment: three gates (what gets
+    deleted, the point of no return, the final ask), then Android's own
+    uninstall dialog removes the app with all of its data.
+  - **Update** — the update page in forced mode: newest release +
+    **Update & install** + an **Other versions** button into the
+    rollback catalog (raised at the shell level, so any still-published
+    release, newest or old, installs from right there). No checkbox, no
+    Later in this mode; **Back** returns to the two choices.
+  - A *"check GitHub again"* escape hatch re-runs the probe, so a
+    misread list heals itself without weakening the lock for a genuinely
+    pulled build. System back is swallowed on purpose.
+- **The discontinuation probe on every launch check** — including when
+  reminders are suppressed (the checkbox mutes announcements, never the
+  probe) and on the manual check (a pulled version must never be
+  answered with "you're on the latest version"). The probe shares the
+  rollback catalog's quota-free fetch ladder (REST list → ATOM feed →
+  releases page) and fills in the newest surviving release for the
+  Update choice when the launch check itself failed.
+- **Update vs Roll back, labeled honestly (rollback sheet)** — every row
+  now carries its real action: **Update** for a release newer than the
+  installed one (installs in place, data survives), **Roll back** for an
+  older one (Android forces the uninstall first), Installed chip on the
+  current build. The warning dialogs match the direction — "Update to
+  oneCR v0.3.14?" / "Yes, update" forward, the full downgrade warnings
+  back.
+
+### Changed
+- **"Direct install" removed from the rollback chooser** — the third
+  v0.3.13 way (hand an older APK straight to the installer) could only
+  ever end on Android's "App not installed" refusal; the test is done,
+  the answer is known, and the option is gone. Two ways remain: the
+  helper app and the manual Downloads route. The underlying
+  `RollbackMethod.DIRECT` enum value and every routing branch were
+  removed with it.
+
 ## [0.3.13] — 2026-12-04
 
 The release that makes the rollback's forced uninstall **chooseable** and
