@@ -18,6 +18,8 @@ import com.lmalakar.onecr.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,8 +78,14 @@ enum class RollbackBlockReason {
  * v0.3.13: how the user chose to perform a downgrade-style rollback. Android
  * refuses an older versionCode outright, so every way ends in an uninstall
  * somewhere — the ways differ in WHO runs the uninstall and WHO opens the
- * next installer. The user picks one per rollback (v0.3.13's chooser) so the
+ * next installer. The user picks one per rollback (the chooser) so the
  * ways can be tested against each other on real hardware.
+ *
+ * v0.3.14: DIRECT is gone. Handing an older APK straight to the installer
+ * can only ever end on Android's bare "App not installed" refusal — it was
+ * kept through v0.3.13 purely as a test harness, and the tests are done:
+ * the downgrade block is real. Two ways remain: the helper app and the
+ * manual Downloads route.
  */
 enum class RollbackMethod {
     /**
@@ -95,15 +103,6 @@ enum class RollbackMethod {
      * when the helper cannot be installed.
      */
     MANUAL,
-
-    /**
-     * The raw v0.3.11 behavior kept for testing: hand the APK straight to
-     * the system installer. On a true downgrade Android refuses it with the
-     * bare "App not installed" dialog — exactly the dead end v0.3.12's
-     * pre-flight was built to explain — but for same-or-newer versions it
-     * is the fastest path. Offered so every way stays testable.
-     */
-    DIRECT,
 }
 
 /**
@@ -208,6 +207,7 @@ class UpdateCoordinator(
      * v0.3.13: the way the user picked for the current rollback. `null`
      * means no choice was needed (the target is same-or-newer — no chooser
      * is shown) and the flow keeps the v0.3.12 pre-flight behavior.
+     * v0.3.14: only HELPER and MANUAL exist; DIRECT was removed.
      */
     private val _rollbackMethod = MutableStateFlow<RollbackMethod?>(null)
     val rollbackMethod: StateFlow<RollbackMethod?> = _rollbackMethod.asStateFlow()
@@ -230,6 +230,30 @@ class UpdateCoordinator(
     @Volatile
     private var releasesInFlight = false
 
+    // ---- v0.3.14: reminder suppression + the discontinued-version flow ----
+
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /** v0.3.14: true while Later's probe ("is the installed version still published?") runs. */
+    private val _laterProbe = MutableStateFlow(false)
+    val laterProbe: StateFlow<Boolean> = _laterProbe.asStateFlow()
+
+    /** v0.3.14: the installed version is gone from GitHub — the forced page is up. */
+    private val _discontinued = MutableStateFlow(false)
+    val discontinued: StateFlow<Boolean> = _discontinued.asStateFlow()
+
+    /** v0.3.14: the update page opened FROM the discontinued page (forced mode). */
+    private val _discontinuedUpdateVisible = MutableStateFlow(false)
+    val discontinuedUpdateVisible: StateFlow<Boolean> = _discontinuedUpdateVisible.asStateFlow()
+
+    /**
+     * v0.3.14: the persisted "Do not remind me again" choice. Scoped to the
+     * installed version — a different build (update or rollback) resets it.
+     * Manual checks from About still answer while it is on.
+     */
+    val remindersSuppressed: Boolean
+        get() = prefs.getBoolean(KEY_SUPPRESS, false)
+
     /** Re-reads the grant state; called on resume and after the request. */
     fun refreshInstallGrant() {
         _canInstall.value = runCatching { appContext.packageManager.canRequestPackageInstalls() }
@@ -244,6 +268,15 @@ class UpdateCoordinator(
     init {
         refreshInstallGrant()
         refreshHelperInstalled()
+        // v0.3.14: the suppression is scoped to the installed version — the
+        // moment the user lands on a different build (update or rollback),
+        // update reminders return on their own.
+        if (prefs.getString(KEY_VERSION, null) != currentVersion) {
+            prefs.edit()
+                .putBoolean(KEY_SUPPRESS, false)
+                .putString(KEY_VERSION, currentVersion)
+                .apply()
+        }
     }
 
     /** True after the user tapped Update but lacked the install grant. */
@@ -267,9 +300,20 @@ class UpdateCoordinator(
         checkInFlight = true
         scope.launch {
             try {
-                when (val result = UpdateChecker(fetch).check(currentVersion)) {
-                    is UpdateCheck.Available -> onUpdateFound(result.info)
-                    is UpdateCheck.UpToDate, is UpdateCheck.Failed -> Unit
+                // v0.3.14: the discontinuation probe rides along on every
+                // launch check — suppressed or not. A pulled version forces
+                // the delete-or-update page BEFORE any update announcement.
+                coroutineScope {
+                    val published = async { currentVersionPublished() }
+                    val result = async { UpdateChecker(fetch).check(currentVersion) }
+                    if (!published.await()) {
+                        enterDiscontinued()
+                    } else {
+                        when (val r = result.await()) {
+                            is UpdateCheck.Available -> onUpdateFound(r.info)
+                            is UpdateCheck.UpToDate, is UpdateCheck.Failed -> Unit
+                        }
+                    }
                 }
             } finally {
                 checkInFlight = false
@@ -279,8 +323,15 @@ class UpdateCoordinator(
 
     private fun onUpdateFound(info: UpdateInfo) {
         _available.value = info
-        _pageVisible.value = true
-        UpdateNotifier.notify(appContext, info)
+        // v0.3.14: a suppressed reminder announces nothing — no page raise,
+        // no notification. The page stays reachable from About → "open the
+        // update page", and a manual Check for updates still answers.
+        // The DISCONTINUED probe ignores the suppression on purpose: a
+        // pulled version forces the delete-or-update page no matter what.
+        if (!remindersSuppressed) {
+            _pageVisible.value = true
+            UpdateNotifier.notify(appContext, info)
+        }
     }
 
     // ------------------------------------------------------------------
@@ -327,25 +378,126 @@ class UpdateCoordinator(
         checkInFlight = true
         scope.launch {
             try {
-                when (val result = UpdateChecker(fetch).check(currentVersion)) {
-                    is UpdateCheck.Available -> {
+                // v0.3.14: a manual check ignores the reminder suppression on
+                // purpose (the user asked) — but it still runs the
+                // discontinuation probe first: a pulled version must never be
+                // answered with "you're on the latest version".
+                coroutineScope {
+                    val published = async { currentVersionPublished() }
+                    val result = async { UpdateChecker(fetch).check(currentVersion) }
+                    if (!published.await()) {
                         _manualCheck.value = ManualCheck.Idle
-                        onUpdateFound(result.info)
+                        enterDiscontinued()
+                        return@coroutineScope
                     }
-                    is UpdateCheck.UpToDate -> {
-                        _manualCheck.value = ManualCheck.UpToDate
-                        // Quietly return the row to its resting state.
-                        delay(MANUAL_CHECK_RESULT_MS)
-                        if (_manualCheck.value == ManualCheck.UpToDate) {
+                    when (val r = result.await()) {
+                        is UpdateCheck.Available -> {
                             _manualCheck.value = ManualCheck.Idle
+                            onUpdateFound(r.info)
                         }
+                        is UpdateCheck.UpToDate -> {
+                            _manualCheck.value = ManualCheck.UpToDate
+                            // Quietly return the row to its resting state.
+                            delay(MANUAL_CHECK_RESULT_MS)
+                            if (_manualCheck.value == ManualCheck.UpToDate) {
+                                _manualCheck.value = ManualCheck.Idle
+                            }
+                        }
+                        is UpdateCheck.Failed -> _manualCheck.value = ManualCheck.Failed(r.reason)
                     }
-                    is UpdateCheck.Failed -> _manualCheck.value = ManualCheck.Failed(result.reason)
                 }
             } finally {
                 checkInFlight = false
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // v0.3.14 — Later, the reminder switch and the discontinued flow
+    // ------------------------------------------------------------------
+
+    /**
+     * The Later button (v0.3.14). With "Do not remind me again" ticked the
+     * choice persists — updates stop announcing themselves for this
+     * installed version — and Later skips for the session. Without it, Later
+     * probes GitHub FIRST: a version still published skips normally, a
+     * PULLED version lands on the forced delete-or-update page instead.
+     */
+    fun onLaterPressed(dontRemindAgain: Boolean) {
+        if (dontRemindAgain) {
+            prefs.edit().putBoolean(KEY_SUPPRESS, true).apply()
+            dismissForSession()
+            return
+        }
+        if (_laterProbe.value) return
+        _laterProbe.value = true
+        scope.launch {
+            try {
+                // Fail-open: a probe that cannot reach GitHub just skips —
+                // a flaky connection must never lock the user out.
+                if (currentVersionPublished()) {
+                    dismissForSession()
+                } else {
+                    enterDiscontinued()
+                }
+            } finally {
+                _laterProbe.value = false
+            }
+        }
+    }
+
+    /** The discontinued page's Update choice: the update page in forced mode. */
+    fun showDiscontinuedUpdate() {
+        if (_discontinued.value) _discontinuedUpdateVisible.value = true
+    }
+
+    /** Back from the forced update page to the discontinued choices. */
+    fun backToDiscontinuedChoices() {
+        _discontinuedUpdateVisible.value = false
+    }
+
+    /**
+     * The forced page's escape hatch: re-run the probe. A false positive
+     * (list fetch misparsed, a GitHub hiccup) heals itself here without
+     * weakening the lock a real discontinued version needs.
+     */
+    fun recheckDiscontinued() {
+        if (_laterProbe.value) return
+        _laterProbe.value = true
+        scope.launch {
+            try {
+                if (currentVersionPublished()) {
+                    _discontinued.value = false
+                    _discontinuedUpdateVisible.value = false
+                }
+            } finally {
+                _laterProbe.value = false
+            }
+        }
+    }
+
+    /**
+     * v0.3.14: is the installed version still published? One ladder-backed
+     * fetch of the release list (the same one the rollback sheet uses).
+     * Fail-open by design: an empty or unreachable list answers `true` — a
+     * network hiccup must never force the discontinued page. Only a list that
+     * confidently EXISTS without the installed version says `false`.
+     */
+    private suspend fun currentVersionPublished(): Boolean {
+        val releases = (fetchAllReleases() as? RollbackCatalog.Loaded)?.releases
+        if (releases.isNullOrEmpty()) return true
+        // The Update choice needs a target even when the launch check itself
+        // failed: the newest surviving release fills the gap.
+        if (_available.value == null) _available.value = releases.firstOrNull()
+        return releases.any { it.versionName == currentVersion }
+    }
+
+    /** Raises the forced page and silences every update announcement. */
+    private fun enterDiscontinued() {
+        _pageVisible.value = false
+        _discontinuedUpdateVisible.value = false
+        _discontinued.value = true
+        UpdateNotifier.cancel(appContext)
     }
 
     // ------------------------------------------------------------------
@@ -518,10 +670,9 @@ class UpdateCoordinator(
                 // Legacy in-app fallback (system DownloadManager refused):
                 // the APK sits in filesDir, which the uninstall deletes. The
                 // helper way still works from here — the hand-off grant is
-                // valid while oneCR is alive to serve the URI. Direct keeps
-                // its raw behavior; manual keeps the v0.3.12 pre-flight.
+                // valid while oneCR is alive to serve the URI. Manual keeps
+                // the v0.3.12 pre-flight.
                 when (_rollbackMethod.value) {
-                    RollbackMethod.DIRECT -> launchInstaller()
                     RollbackMethod.HELPER -> handOffToHelper()
                     else -> {
                         val block = rollbackInstallBlock(target, info, apkInDownloads = false)
@@ -620,16 +771,15 @@ class UpdateCoordinator(
     /**
      * Downloads the confirmed release through the SYSTEM DownloadManager
      * (v0.3.12) into the public Downloads folder, then routes the finished
-     * APK by the way the user picked (v0.3.13):
+     * APK by the way the user picked (v0.3.13; v0.3.14 drops DIRECT):
      *
-     *   - DIRECT: straight to the system installer, no pre-flight — the raw
-     *     v0.3.11 behavior kept for testing (a true downgrade dies on the
-     *     system's "App not installed" dialog; that IS the test result).
      *   - HELPER: handed to the oneCR Rollback Helper, which uninstalls
      *     oneCR and then opens the installer itself (auto-installing the
      *     helper first when it is missing).
      *   - MANUAL / null: the v0.3.12 flow — pre-flight, and a blocked
      *     install raises [rollbackBlocked] for the sheet's guided card.
+     *     A null method also covers same-or-newer targets, which the
+     *     pre-flight lets straight through to the installer.
      *
      * Why DownloadManager: the APK must outlive oneCR's own uninstall (the
      * rollback's one irreversible step), and the system download
@@ -867,15 +1017,13 @@ class UpdateCoordinator(
             if (apk.exists() && apk.length() > 0L) {
                 _download.value = DownloadState.Done(apk.absolutePath)
                 when (_rollbackMethod.value) {
-                    // The raw test: no pre-flight, no rescue — whatever the
-                    // system installer answers IS the result of this way.
-                    RollbackMethod.DIRECT -> launchRollbackInstaller()
-
                     // The helper owns the whole dance from here.
                     RollbackMethod.HELPER -> handOffToHelper()
 
                     // Manual (and the no-choice forward/same-version path):
-                    // pre-flight, guided card when Android would refuse.
+                    // pre-flight, guided card when Android would refuse. A
+                    // newer target sails through — an Update picked from the
+                    // list installs in place, no uninstall needed.
                     else -> {
                         val block = rollbackInstallBlock(apk, info, apkInDownloads = true)
                         if (block != null) {
@@ -1058,6 +1206,17 @@ class UpdateCoordinator(
 
         /** How long the "You're on the latest version" line stays visible. */
         private const val MANUAL_CHECK_RESULT_MS = 5_000L
+
+        // ---- v0.3.14: reminder suppression + the discontinued probe ----
+
+        /** Preferences file the "Do not remind me again" choice persists in. */
+        private const val PREFS_NAME = "update_prefs"
+
+        /** True when update announcements are suppressed for this version. */
+        private const val KEY_SUPPRESS = "suppress_update_reminders"
+
+        /** Which installed version the suppression belongs to. */
+        private const val KEY_VERSION = "suppression_version"
 
         // ---- v0.3.13: the rollback helper -------------------------------
 
