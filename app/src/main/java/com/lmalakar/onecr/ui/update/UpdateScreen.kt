@@ -23,11 +23,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,6 +78,20 @@ private val COLLAPSED_NOTES_HEIGHT = 190.dp
  * The Update button requests the "Install unknown apps" grant when needed,
  * then streams the APK with live progress and hands it to the installer
  * automatically — flow unchanged since v0.3.3.
+ *
+ * v0.3.14 adds three things:
+ *
+ *  - the **Do not remind me again** checkbox — ticking it greys out the
+ *    Update & install button (only Later stays clickable) and, once Later
+ *    is pressed, persists the choice so the app stops ANNOUNCING updates
+ *    for this version (manual checks from About still answer);
+ *  - Later now probes GitHub first: if the installed version was pulled
+ *    from the releases list, Later lands on the forced discontinued page
+ *    instead of skipping;
+ *  - **discontinued mode** — opened from that forced page, the page shows a
+ *    short banner, hides the checkbox (a forced page has no "later"), and
+ *    gains an **Other versions** button that opens the rollback catalog so
+ *    any published release — newest or old — can be installed.
  */
 @Composable
 fun UpdateScreen(
@@ -85,16 +101,33 @@ fun UpdateScreen(
     canInstallApks: Boolean,
     logoRes: Int,
     onUpdate: () -> Unit,
-    onCancel: () -> Unit,
+    /** Later pressed; the flag carries the checkbox state (normal mode). */
+    onLater: (dontRemindAgain: Boolean) -> Unit,
     onRetry: () -> Unit,
     onOpenReleasePage: () -> Unit,
     modifier: Modifier = Modifier,
+    /** v0.3.14: the Later probe is running — Later shows a spinner and waits. */
+    laterCheckInFlight: Boolean = false,
+    /** v0.3.14: rendered from the discontinued page — no checkbox, no Later. */
+    discontinuedMode: Boolean = false,
+    /** v0.3.14: back to the discontinued page's two choices (discontinued mode). */
+    onBackToChoices: () -> Unit = {},
+    /** v0.3.14: opens the rollback catalog (Other versions) when provided. */
+    onOpenOtherVersions: (() -> Unit)? = null,
+    /** v0.3.14: the persisted suppression — a manual re-visit starts ticked. */
+    remindersAlreadySuppressed: Boolean = false,
 ) {
-    // System back cancels the page for this session, like the Cancel button.
-    BackHandler(onBack = onCancel)
+    // System back behaves like the left button: Later (which may probe
+    // GitHub) in the normal flow, back to the forced choices when the page
+    // was opened from the discontinued screen.
+    BackHandler(onBack = { if (discontinuedMode) onBackToChoices() else onLater(false) })
 
     val downloading = downloadState is DownloadState.Running
     val scroll = rememberScrollState()
+    // v0.3.14: the reminder switch — a fresh visit starts at the persisted
+    // choice (so the page tells the truth about what it is already doing);
+    // the PERSISTED effect only happens when Later is pressed with it ticked.
+    var dontRemindAgain by rememberSaveable { mutableStateOf(remindersAlreadySuppressed) }
 
     Column(
         modifier = modifier
@@ -111,6 +144,35 @@ fun UpdateScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Spacer(modifier = Modifier.height(8.dp))
+
+            // ---- v0.3.14: discontinued banner --------------------------------
+            if (discontinuedMode) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "v$currentVersion is discontinued — it is no longer " +
+                                "published on GitHub. Pick the newest release below, or " +
+                                "any other version via Other versions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+            }
 
             // ---- Hero -------------------------------------------------------
             Surface(
@@ -247,15 +309,58 @@ fun UpdateScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            // v0.3.14: the reminder switch. Ticking it greys out Update &
+            // install — the page becomes a "stop reminding me" decision, so
+            // only Later (which persists the choice) stays clickable. Hidden
+            // in discontinued mode: a forced page has no "later" to offer.
+            if (!discontinuedMode) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Checkbox(
+                        checked = dontRemindAgain,
+                        onCheckedChange = { dontRemindAgain = it },
+                    )
+                    Text(
+                        text = "Do not remind me again",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(start = 2.dp),
+                    )
+                }
+                Text(
+                    text = "The app stops announcing updates for v$currentVersion — you can " +
+                        "still check anytime from About → Check for updates.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 44.dp),
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
-                    onClick = onCancel,
-                    enabled = !downloading,
+                    onClick = { if (discontinuedMode) onBackToChoices() else onLater(dontRemindAgain) },
+                    enabled = if (discontinuedMode) {
+                        !downloading
+                    } else {
+                        !downloading && !laterCheckInFlight
+                    },
                     modifier = Modifier.weight(1f),
-                ) { Text("Later") }
+                ) {
+                    if (laterCheckInFlight && !discontinuedMode) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.size(8.dp))
+                    }
+                    Text(if (discontinuedMode) "Back" else "Later")
+                }
                 Button(
                     onClick = onUpdate,
-                    enabled = downloadState !is DownloadState.Running,
+                    // v0.3.14: the checkbox greys the install button out — a
+                    // "do not remind me" choice and an install are opposites.
+                    // While the Later probe decides between skip and the
+                    // discontinued page, installing is paused too: a download
+                    // racing the probe would be dismissed by its answer.
+                    enabled = downloadState !is DownloadState.Running &&
+                        (discontinuedMode || (!dontRemindAgain && !laterCheckInFlight)),
                     modifier = Modifier.weight(2f),
                 ) {
                     Icon(
@@ -269,9 +374,22 @@ fun UpdateScreen(
                             is DownloadState.Done -> "Install"
                             is DownloadState.Running ->
                                 state.versionName?.let { "Downloading v$it…" } ?: "Downloading…"
-                            else -> "Download & install"
+                            else -> "Update & install"
                         },
                     )
+                }
+            }
+            // v0.3.14: the discontinued page's promise — ANY published release
+            // is reachable from here, not only the newest.
+            if (onOpenOtherVersions != null && downloadState !is DownloadState.Running) {
+                TextButton(onClick = onOpenOtherVersions) {
+                    Icon(
+                        imageVector = Icons.Filled.History,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Other versions")
                 }
             }
             if (!canInstallApks && downloadState !is DownloadState.Done) {
