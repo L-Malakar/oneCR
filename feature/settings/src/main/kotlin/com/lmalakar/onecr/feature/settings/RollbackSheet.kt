@@ -107,8 +107,12 @@ enum class RollbackBlockReasonUi { DOWNGRADE, SIGNATURE }
  * older version): every route then ends in an uninstall, and the user picks
  * WHO runs it and WHO opens the next installer. Forward installs keep the
  * direct flow (no chooser, no uninstall needed).
+ *
+ * v0.3.14: DIRECT is gone — the raw install of an older APK can only fail
+ * (Android's "App not installed"), so the sheet stops offering it. Two
+ * testable ways remain: the helper app and the manual Downloads route.
  */
-enum class RollbackMethodUi { HELPER, MANUAL, DIRECT }
+enum class RollbackMethodUi { HELPER, MANUAL }
 
 /**
  * A rollback Android will refuse in place (older versionCode, or a different
@@ -142,9 +146,10 @@ data class RollbackBlockedUi(
  * v0.3.13 turns that route into a choice: after the two warnings, a chooser
  * lets the user pick HOW the downgrade is performed — the helper-app dance
  * (a bundled second app uninstalls oneCR, then opens the installer itself,
- * the most automatic way), the manual Downloads route (oneCR uninstalls,
- * the user taps the APK afterwards), or the raw direct install kept as a
- * test harness. The cards below render per chosen way.
+ * the most automatic way) or the manual Downloads route (oneCR uninstalls,
+ * the user taps the APK afterwards). v0.3.14 removes the direct-install
+ * test option (it can only fail) and labels every row with its real
+ * action: **Update** for newer targets, **Roll back** for older ones.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -437,6 +442,17 @@ private fun RollbackRow(
         }
         if (newest) PillChip("Latest", emphasized = true)
         if (release.isCurrent) PillChip("Installed")
+        // v0.3.14: the row's action, labeled by what it actually does — a
+        // NEWER release is an update (installs in place, nothing is deleted);
+        // an older one is a roll back (Android forces the uninstall first).
+        // The current build stays disabled above with its Installed chip.
+        if (!release.isCurrent) {
+            if (release.isNewer) {
+                PillChip("Update", emphasized = true)
+            } else {
+                PillChip("Roll back")
+            }
+        }
 
         // v0.3.12: read this release's notes without leaving the sheet —
         // the .md body rendered as markdown, the same renderer the update
@@ -648,48 +664,6 @@ private fun RollbackProgressCard(
                 }
             }
 
-            // v0.3.13 direct way: the raw installer hand-off, plus the hint
-            // that the system's "App not installed" is the expected refusal.
-            method == RollbackMethodUi.DIRECT -> Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = if (progress.version != null) {
-                                "v${progress.version} downloaded — opening the installer…"
-                            } else {
-                                "Downloaded — opening the installer…"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                    TextButton(onClick = onOpenInstaller) { Text("Open installer") }
-                    Text(
-                        text = "Direct test: if Android answers \"App not installed\", it refused " +
-                            "the downgrade — that is the expected result. Roll back for real " +
-                            "with the Helper or Manual way.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-            }
-
             else -> Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -874,8 +848,9 @@ private fun RollbackBlockedCard(
  * v0.3.13: warning one of two — the way chooser. Shown right after the
  * final rollback confirmation when the target is OLDER than the installed
  * build (Android refuses that install outright, so an uninstall is coming
- * no matter what; the user picks who runs it). The three ways mirror the
+ * no matter what; the user picks who runs it). The two ways mirror the
  * coordinator's RollbackMethod and exist so each can be tested in turn.
+ * v0.3.14: the direct-install test option is gone — it could only fail.
  */
 @Composable
 private fun RollbackMethodChooserDialog(
@@ -900,12 +875,6 @@ private fun RollbackMethodChooserDialog(
             "The v${version.version} APK stays in your Downloads. oneCR offers the uninstall " +
                 "right here; afterwards you tap the oneCR-v${version.version}.apk notification " +
                 "or the file in Downloads to install.",
-        ),
-        Triple(
-            RollbackMethodUi.DIRECT,
-            "Direct install (test)",
-            "Hands the APK straight to Android, no uninstall first. Expect \"App not " +
-                "installed\" — Android refuses downgrades. Kept so this way can be tested.",
         ),
     )
     AlertDialog(
@@ -959,8 +928,10 @@ private fun RollbackMethodChooserDialog(
 }
 
 /**
- * Warning one of two: what rolling back actually costs. Shown the moment a
- * user taps an older version in the rollback sheet.
+ * Warning one of two: what the install actually costs. Shown the moment a
+ * user taps a version in the sheet — v0.3.14 says "Update" for a NEWER
+ * target (installs in place, data survives) and keeps the full downgrade
+ * warning for an older one.
  */
 @Composable
 private fun RollbackWarningDialog(
@@ -973,7 +944,12 @@ private fun RollbackWarningDialog(
     AlertDialog(
         onDismissRequest = onCancel,
         icon = { Icon(imageVector = Icons.Filled.History, contentDescription = null) },
-        title = { Text("Install oneCR v${version.version}?") },
+        title = {
+            Text(
+                if (older) "Install oneCR v${version.version}?"
+                else "Update to oneCR v${version.version}?",
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (older) {
@@ -993,10 +969,11 @@ private fun RollbackWarningDialog(
                             "you pick who runs the uninstall in the next step.",
                     )
                 } else {
-                    Text("You are about to install a different version of oneCR.")
+                    Text("v${version.version} is newer than your v$currentVersion.")
                     Text(
-                        "The APK downloads from GitHub and opens in the system installer. " +
-                            "Your data usually survives, but a backup habit never hurts.",
+                        "The APK downloads from GitHub and installs right over your current " +
+                            "build — an update, not a roll back. Your data stays in place; " +
+                            "the system installer asks for the final confirmation.",
                     )
                 }
             }
@@ -1013,7 +990,7 @@ private fun RollbackWarningDialog(
 /**
  * Warning two of two: the final confirmation. Deliberately plain — one
  * question, one irreversible verb — so the second tap is a decision, not a
- * reflex.
+ * reflex. v0.3.14: the verb matches the direction ("roll back" vs "update").
  */
 @Composable
 private fun RollbackConfirmDialog(
@@ -1022,6 +999,7 @@ private fun RollbackConfirmDialog(
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val older = !version.isNewer && !version.isCurrent
     AlertDialog(
         onDismissRequest = onCancel,
         icon = {
@@ -1034,8 +1012,13 @@ private fun RollbackConfirmDialog(
         title = { Text("Are you sure?") },
         text = {
             Text(
-                "You are about to download oneCR v${version.version} and replace your " +
-                    "v$currentVersion with it. This cannot be undone automatically.",
+                if (older) {
+                    "You are about to download oneCR v${version.version} and replace your " +
+                        "v$currentVersion with it. This cannot be undone automatically."
+                } else {
+                    "You are about to download oneCR v${version.version} and update your " +
+                        "v$currentVersion to it."
+                },
             )
         },
         confirmButton = {
@@ -1045,7 +1028,7 @@ private fun RollbackConfirmDialog(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError,
                 ),
-            ) { Text("Yes, roll back") }
+            ) { Text(if (older) "Yes, roll back" else "Yes, update") }
         },
         dismissButton = {
             TextButton(onClick = onCancel) { Text("Keep v$currentVersion") }
