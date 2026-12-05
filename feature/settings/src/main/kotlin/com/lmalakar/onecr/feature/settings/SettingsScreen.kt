@@ -601,7 +601,8 @@ private fun RootSettings(
         // bottom sheet that lists every GitHub release, warns twice about a
         // downgrade, then downloads through the system DownloadManager and
         // walks a blocked install through the uninstall route (v0.3.12).
-        // v0.3.13: the way-chooser (helper / manual / direct) renders inside
+        // v0.3.13: the way-chooser (helper / manual — v0.3.14 dropped the
+        // direct test option) renders inside
         // the sheet after the confirmations.
         SectionHeader("Version")
         SettingsLink(
