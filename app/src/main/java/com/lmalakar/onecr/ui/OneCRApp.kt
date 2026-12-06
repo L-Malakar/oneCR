@@ -521,6 +521,10 @@ fun OneCRApp(container: AppContainer) {
                         onOpenRollbackDownloads = container.updateCoordinator::openDownloads,
                         onUseHelperForRollback = container.updateCoordinator::switchToHelperRoute,
                         onUninstallApp = container.updateCoordinator::uninstallCurrentVersion,
+                        // v0.3.15: the Danger zone's factory reset — wipes all
+                        // data and restarts the app fresh (after the dialogs
+                        // and the device-credential gate).
+                        onResetApp = container::resetAppData,
                         currentVersion = container.appInfo.versionName,
                         modifier = Modifier.padding(innerPadding),
                     )
