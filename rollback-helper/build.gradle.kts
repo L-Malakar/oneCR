@@ -29,8 +29,11 @@ android {
         applicationId = "com.lmalakar.onecr.rollbackhelper"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // v0.3.15: bumped so the new silent build replaces any v1.0 helper
+        // already installed from the 0.3.13/0.3.14 era (versionCode must be
+        // >= installed for the installer to accept it).
+        versionCode = 2
+        versionName = "1.1"
         resourceConfigurations += listOf("en")
     }
 
