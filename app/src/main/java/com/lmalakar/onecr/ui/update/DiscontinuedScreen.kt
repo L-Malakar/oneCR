@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
+import com.lmalakar.onecr.core.designsystem.component.rememberCredentialGate
+
 /**
  * v0.3.14: the forced page for a DISCONTINUED version. When Later (or the
  * launch check) finds that the installed version is no longer published on
@@ -53,7 +55,8 @@ import androidx.compose.ui.unit.dp
  *
  *  - **Delete oneCR** — the full uninstaller treatment: three gates of
  *    warnings (what is deleted, the point of no return, the final ask),
- *    then Android's own uninstall dialog does the deletion, app and data.
+ *    the phone's own identity check (v0.3.15), then Android's uninstall
+ *    dialog does the deletion, app and data.
  *  - **Update oneCR** — the update page in forced mode: the newest release
  *    plus an **Other versions** button into the rollback catalog, so ANY
  *    still-published release, newest or old, can be installed.
@@ -63,6 +66,11 @@ import androidx.compose.ui.unit.dp
  * positive (a GitHub hiccup misread as a pulled release) heals itself
  * without weakening the lock for a genuinely discontinued build. System
  * back is swallowed on purpose.
+ *
+ * v0.3.15: the action stack reads top-down by recommendation — the primary
+ * **Update** button full-width on top, the destructive **Delete** button
+ * (outlined in the error color, full-width) beneath it — replacing the old
+ * cramped 1:2 side-by-side row where Delete looked like an equal partner.
  */
 @Composable
 fun DiscontinuedScreen(
@@ -81,6 +89,10 @@ fun DiscontinuedScreen(
     // The uninstaller's three gates — the same staging the Settings Danger
     // zone uses, so the wording and the rhythm stay identical app-wide.
     var uninstallStep by rememberSaveable { mutableStateOf(0) }
+
+    // v0.3.15: the device-credential gate — Delete's final ask runs the
+    // phone's own verification before Android's uninstall dialog opens.
+    val credentialGate = rememberCredentialGate()
 
     val scroll = rememberScrollState()
     Column(
@@ -205,33 +217,38 @@ fun DiscontinuedScreen(
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(
-                    onClick = { uninstallStep = 1 },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteForever,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text("Delete")
-                }
-                Button(
-                    onClick = onUpdate,
-                    modifier = Modifier.weight(2f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.RocketLaunch,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text("Update")
-                }
+            // v0.3.15: top-down by recommendation — Update first and primary,
+            // Delete second and outlined in the error color. Both full-width:
+            // the 1:2 weight row made the dangerous tap land beside the
+            // recommended one with no visual distance between them.
+            Button(
+                onClick = onUpdate,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.RocketLaunch,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Update oneCR")
+            }
+            OutlinedButton(
+                onClick = { uninstallStep = 1 },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.DeleteForever,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Delete oneCR")
             }
             // The escape hatch: one probe rerun. A real discontinued version
             // answers the same way twice; a misread list heals here.
@@ -319,18 +336,32 @@ fun DiscontinuedScreen(
             },
             title = { Text("Final confirmation") },
             text = {
+                // v0.3.15: names the verification step so the system sheet
+                // that follows is never a surprise.
                 Text(
-                    "Tap \"Uninstall now\" and Android's own uninstall dialog appears. " +
-                        "Confirm it there, and oneCR plus all of its data is deleted. " +
-                        "If you would rather keep using the app, Update is the way " +
-                        "back to a supported version.",
+                    "Tap \"Uninstall now\" and your phone asks you to verify it's you " +
+                        "(fingerprint, face, PIN or pattern). After that Android's own " +
+                        "uninstall dialog appears — confirm it there, and oneCR plus all " +
+                        "of its data is deleted. If you would rather keep using the app, " +
+                        "Update is the way back to a supported version.",
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         uninstallStep = 0
-                        onUninstall()
+                        val gate = credentialGate
+                        if (gate == null) {
+                            onUninstall()
+                        } else {
+                            gate.authenticate(
+                                title = "Verify it's you",
+                                subtitle = "Confirm with your fingerprint, face, PIN or pattern",
+                                onSuccess = onUninstall,
+                                onUnavailable = onUninstall,
+                                onCancelled = {},
+                            )
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
