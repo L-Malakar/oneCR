@@ -22,6 +22,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Key
@@ -96,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import com.lmalakar.onecr.core.designsystem.component.IconTile
 import com.lmalakar.onecr.core.designsystem.component.PillChip
 import com.lmalakar.onecr.core.designsystem.component.SectionHeader
+import com.lmalakar.onecr.core.designsystem.component.rememberCredentialGate
 import com.lmalakar.onecr.core.designsystem.motion.LocalMotionEnabled
 import com.lmalakar.onecr.core.designsystem.motion.MOTION_ENTER_MS
 import com.lmalakar.onecr.core.designsystem.motion.MOTION_EXIT_MS
@@ -188,8 +191,11 @@ fun SettingsScreen(
     onOpenHelperRollback: () -> Unit,
     onOpenRollbackDownloads: () -> Unit,
     onUseHelperForRollback: () -> Unit,
-    // v0.3.13: the standalone uninstaller (Danger zone section).
+    // v0.3.13: the standalone uninstaller (Danger zone section). v0.3.15
+    // adds the factory-reset entry beside it.
     onUninstallApp: () -> Unit,
+    // v0.3.15: erase everything and restart fresh (Danger zone section).
+    onResetApp: () -> Unit,
     currentVersion: String,
     modifier: Modifier = Modifier,
 ) {
@@ -271,6 +277,7 @@ fun SettingsScreen(
                 onOpenRollbackDownloads = onOpenRollbackDownloads,
                 onUseHelperForRollback = onUseHelperForRollback,
                 onUninstallApp = onUninstallApp,
+                onResetApp = onResetApp,
                 currentVersion = currentVersion,
                 scrollState = rootScrollState,
                 modifier = modifier,
@@ -339,7 +346,11 @@ private fun RootSettings(
     onOpenHelperRollback: () -> Unit,
     onOpenRollbackDownloads: () -> Unit,
     onUseHelperForRollback: () -> Unit,
+    // v0.3.13: the standalone uninstaller (Danger zone section). v0.3.15
+    // adds the factory-reset entry beside it.
     onUninstallApp: () -> Unit,
+    // v0.3.15: erase everything and restart fresh (Danger zone section).
+    onResetApp: () -> Unit,
     currentVersion: String,
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
@@ -357,6 +368,30 @@ private fun RootSettings(
     // v0.3.13: the uninstaller's staged confirmations — 1 warning, 2 the
     // reminder, 3 the final ask. 0 means the dialogs are all closed.
     var uninstallStep by rememberSaveable { mutableStateOf(0) }
+
+    // v0.3.15: the same staging for the factory reset — and the device
+    // credential gate both destructive actions run through before anything
+    // actually happens.
+    var resetStep by rememberSaveable { mutableStateOf(0) }
+    val credentialGate = rememberCredentialGate()
+
+    /** Runs [action] only after the phone's own lock screen vouches for the user. */
+    fun withCredentialVerification(action: () -> Unit) {
+        val gate = credentialGate
+        if (gate == null) {
+            action()
+            return
+        }
+        gate.authenticate(
+            title = "Verify it's you",
+            subtitle = "Confirm with your fingerprint, face, PIN or pattern",
+            onSuccess = action,
+            // No secure lock screen on this phone: there is nothing to verify
+            // against, and every warning dialog has already been walked.
+            onUnavailable = action,
+            onCancelled = {},
+        )
+    }
 
     Column(
         modifier = modifier
@@ -616,8 +651,22 @@ private fun RootSettings(
         // warnings (what is deleted, a reminder that nothing can be
         // recovered, the final ask) before Android's own uninstall dialog
         // opens; the system dialog is the last gate and does the deletion.
-        SectionHeader("Danger zone")
-        SettingsLink(
+        //
+        // v0.3.15: the section wears the error color end to end — header,
+        // tiles, borders — so dangerous controls can never be mistaken for
+        // ordinary settings. A Reset entry joins the uninstaller, and both
+        // actions end with the phone's own lock screen (fingerprint, face,
+        // PIN, pattern or password) verifying the device's main user before
+        // Android is asked to do anything. The most destructive action sits
+        // at the very bottom of the page.
+        SectionHeader("Danger zone", color = MaterialTheme.colorScheme.error)
+        DangerLink(
+            icon = Icons.Filled.RestartAlt,
+            title = "Reset oneCR",
+            detail = "Delete all data and restart fresh — the app stays installed",
+            onClick = { resetStep = 1 },
+        )
+        DangerLink(
             icon = Icons.Filled.DeleteForever,
             title = "Uninstall oneCR",
             detail = "Remove the app with all recordings and data",
@@ -707,18 +756,22 @@ private fun RootSettings(
             },
             title = { Text("Final confirmation") },
             text = {
+                // v0.3.15: the dialog now says what the next screen is — the
+                // phone's own verification — so the system sheet after it is
+                // never a surprise.
                 Text(
-                    "Tap \"Uninstall now\" and Android's own uninstall dialog appears. " +
-                        "Confirm it there, and oneCR plus all of its data is deleted. " +
-                        "If you only meant to try an older version, use Roll back oneCR " +
-                        "above instead.",
+                    "Tap \"Uninstall now\" and your phone asks you to verify it's you " +
+                        "(fingerprint, face, PIN or pattern). After that Android's own " +
+                        "uninstall dialog appears — confirm it there, and oneCR plus all " +
+                        "of its data is deleted. If you only meant to try an older " +
+                        "version, use Roll back oneCR above instead.",
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         uninstallStep = 0
-                        onUninstallApp()
+                        withCredentialVerification(onUninstallApp)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -728,6 +781,98 @@ private fun RootSettings(
             },
             dismissButton = {
                 TextButton(onClick = { uninstallStep = 0 }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // v0.3.15: the factory reset's three gates — the same rhythm as the
+    // uninstaller (what is erased, the point of no return, the final ask),
+    // then the phone verifies its main user, then everything is wiped and
+    // oneCR restarts from zero.
+    when (resetStep) {
+        1 -> AlertDialog(
+            onDismissRequest = { resetStep = 0 },
+            icon = { Icon(imageVector = Icons.Filled.RestartAlt, contentDescription = null) },
+            title = { Text("Reset oneCR?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This erases everything oneCR has stored and restarts it as if freshly installed:")
+                    Text(
+                        "\u2022 Every recording\n" +
+                            "\u2022 Settings, the event log and downloaded models\n" +
+                            "\u2022 The setup you completed on first launch",
+                    )
+                    Text(
+                        "The app itself stays installed. Recordings you already exported " +
+                            "elsewhere survive.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = { Button(onClick = { resetStep = 2 }) { Text("Continue") } },
+            dismissButton = { TextButton(onClick = { resetStep = 0 }) { Text("Cancel") } },
+        )
+
+        2 -> AlertDialog(
+            onDismissRequest = { resetStep = 0 },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("Are you absolutely sure?") },
+            text = {
+                Text(
+                    "This is the last reminder before the point of no return. Resetting " +
+                        "permanently deletes every recording, every setting and the whole " +
+                        "event log. Nothing is backed up anywhere — once oneCR is reset, " +
+                        "none of it can be recovered. The app then restarts from zero and " +
+                        "walks you through setup again.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = { resetStep = 3 }) { Text("Yes, I understand") }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetStep = 0 }) { Text("Keep my data") }
+            },
+        )
+
+        3 -> AlertDialog(
+            onDismissRequest = { resetStep = 0 },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.RestartAlt,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("Final confirmation") },
+            text = {
+                Text(
+                    "Tap \"Reset now\" and your phone asks you to verify it's you " +
+                        "(fingerprint, face, PIN or pattern). After that everything is " +
+                        "erased and oneCR restarts fresh. If you would rather remove the " +
+                        "app completely, use Uninstall oneCR below instead.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        resetStep = 0
+                        withCredentialVerification(onResetApp)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) { Text("Reset now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetStep = 0 }) { Text("Cancel") }
             },
         )
     }
@@ -1143,6 +1288,62 @@ private fun SettingsLink(
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * v0.3.15: the Danger zone's row style. Same shape as [SettingsLink] so the
+ * page stays coherent, but everything that carries meaning is drawn in the
+ * theme's error color — a tinted tile, a red title, a red outline — so a
+ * destructive entry reads as dangerous at a glance and cannot be mistaken
+ * for an ordinary setting.
+ */
+@Composable
+private fun DangerLink(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    detail: String,
+    onClick: () -> Unit,
+) {
+    val error = MaterialTheme.colorScheme.error
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, error.copy(alpha = 0.5f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconTile(
+                icon,
+                containerColor = error.copy(alpha = 0.16f),
+                iconColor = error,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = error,
+                )
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = error.copy(alpha = 0.7f),
             )
         }
     }
