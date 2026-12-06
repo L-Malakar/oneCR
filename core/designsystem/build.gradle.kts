@@ -45,4 +45,8 @@ dependencies {
     // settings feature can render release notes too — exported as api so
     // dependent modules don't repeat it.
     api(libs.androidx.compose.material.icons.extended)
+    // v0.3.15: the device-credential gate (fingerprint / face / PIN / pattern
+    // / password) every destructive action runs through. implementation is
+    // enough — CredentialGate exposes no biometric types.
+    implementation(libs.androidx.biometric)
 }
