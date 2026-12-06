@@ -3,6 +3,7 @@ package com.lmalakar.onecr.ui.update
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -92,6 +93,15 @@ private val COLLAPSED_NOTES_HEIGHT = 190.dp
  *    short banner, hides the checkbox (a forced page has no "later"), and
  *    gains an **Other versions** button that opens the rollback catalog so
  *    any published release — newest or old — can be installed.
+ *
+ * v0.3.15 tidies the pinned footer that had grown one control at a time:
+ * the reminder switch is a single clickable block (checkbox + title + the
+ * small print, no floating caption with a magic indent), the "allow
+ * installs" note moves to the top of the footer where it explains the
+ * button it belongs to, and **Other versions** shows only in discontinued
+ * mode — on the regular page it sat under the two buttons as a third
+ * decision the user never asked for (the rollback catalog stays reachable
+ * from Settings → Version).
  */
 @Composable
 fun UpdateScreen(
@@ -307,34 +317,49 @@ fun UpdateScreen(
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (!canInstallApks && downloadState !is DownloadState.Done) {
+                // v0.3.15: the note moved to the TOP of the footer — it
+                // explains what the primary button will do (open the system
+                // grant screen first), so it reads before the tap, not after.
+                Text(
+                    text = "You'll be asked to allow installs from oneCR once.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             // v0.3.14: the reminder switch. Ticking it greys out Update &
             // install — the page becomes a "stop reminding me" decision, so
             // only Later (which persists the choice) stays clickable. Hidden
             // in discontinued mode: a forced page has no "later" to offer.
             if (!discontinuedMode) {
+                // v0.3.15: one clickable block — checkbox, label and the
+                // small print together. The old layout floated the caption
+                // under the checkbox with a hand-tuned 44 dp indent.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { dontRemindAgain = !dontRemindAgain },
                 ) {
                     Checkbox(
                         checked = dontRemindAgain,
                         onCheckedChange = { dontRemindAgain = it },
                     )
-                    Text(
-                        text = "Do not remind me again",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(start = 2.dp),
-                    )
+                    Column(modifier = Modifier.padding(start = 2.dp)) {
+                        Text(
+                            text = "Do not remind me again",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "Stops update announcements for v$currentVersion — " +
+                                "About → Check for updates still answers.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
-                Text(
-                    text = "The app stops announcing updates for v$currentVersion — you can " +
-                        "still check anytime from About → Check for updates.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 44.dp),
-                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
@@ -380,9 +405,16 @@ fun UpdateScreen(
                 }
             }
             // v0.3.14: the discontinued page's promise — ANY published release
-            // is reachable from here, not only the newest.
-            if (onOpenOtherVersions != null && downloadState !is DownloadState.Running) {
-                TextButton(onClick = onOpenOtherVersions) {
+            // is reachable from here, not only the newest. v0.3.15: this shows
+            // only in discontinued mode — on the regular update page it was a
+            // third decision under the two buttons, competing with both.
+            if (discontinuedMode && onOpenOtherVersions != null &&
+                downloadState !is DownloadState.Running
+            ) {
+                TextButton(
+                    onClick = onOpenOtherVersions,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
                     Icon(
                         imageVector = Icons.Filled.History,
                         contentDescription = null,
@@ -391,13 +423,6 @@ fun UpdateScreen(
                     Spacer(modifier = Modifier.size(6.dp))
                     Text("Other versions")
                 }
-            }
-            if (!canInstallApks && downloadState !is DownloadState.Done) {
-                Text(
-                    text = "You'll be asked to allow installs from oneCR once.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
