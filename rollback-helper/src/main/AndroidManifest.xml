@@ -11,14 +11,20 @@
     app then (1) uninstalls oneCR and (2) — still alive — opens the system
     installer for the saved APK.
 
-    No INTERNET, no storage, no services, no data collection. It exists for
-    one dance and the user can uninstall it the moment oneCR is back.
+    v0.3.15 makes it SILENT: the MAIN/LAUNCHER intent-filter is gone, so the
+    helper has no home-screen icon and never shows in the launcher. oneCR
+    starts it explicitly for each rollback; the activity runs its dance
+    automatically (uninstall → installer → self-cleanup) and is excluded
+    from Recents. It exists for one dance and deletes itself when done.
+
+    No INTERNET, no storage, no services, no data collection.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Opens the system package installer for the saved rollback APK. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Triggers the system uninstall dialog for com.lmalakar.onecr. -->
+    <!-- Triggers the system uninstall dialog for com.lmalakar.onecr — and
+         for the helper's own self-cleanup uninstall (v0.3.15). -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
     <application
@@ -27,15 +33,16 @@
         android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
 
+        <!--
+            No MAIN/LAUNCHER intent-filter on purpose (v0.3.15): the helper
+            is a background worker with no icon. Exported stays true because
+            oneCR launches it explicitly by class name from a different app;
+            excludeFromRecents keeps the dance out of the task switcher.
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:excludeFromRecents="false">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:excludeFromRecents="true" />
 
         <!--
             Serves the saved rollback APK (filesDir/oneCR-rollback.apk) to the
