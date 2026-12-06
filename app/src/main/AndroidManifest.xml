@@ -42,8 +42,15 @@
         APK to the system installer after the user grants "Install unknown
         apps" for oneCR. Without the declaration the grant screen is not
         reachable at all.
+
+        v0.3.15: REQUEST_DELETE_PACKAGES — the Danger zone's uninstaller, the
+        rollback's forced uninstall and the discontinued page all open
+        Android's uninstall dialog (ACTION_DELETE). The permission is what
+        allows the uninstaller flow to grow a result callback later; the
+        system dialog itself remains the confirmation.
     -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
     <!--
         Package visibility (no QUERY_ALL_PACKAGES): only the Shizuku bridge and the
