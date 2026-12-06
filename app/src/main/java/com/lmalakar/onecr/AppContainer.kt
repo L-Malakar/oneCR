@@ -270,6 +270,32 @@ class AppContainer(appContext: Context) {
         notificationCenter.refresh()
     }
 
+    // ---- v0.3.15: factory reset (Danger zone) ----
+
+    /**
+     * The Danger zone's "Reset oneCR": erase everything the app has stored
+     * and restart it as if freshly installed. The app itself stays
+     * installed; the next launch walks the onboarding wizard again.
+     *
+     * clearApplicationUserData wipes internal storage (databases, files,
+     * caches, settings — recordings and models included). The app-specific
+     * directories on external storage are NOT covered by it, so they are
+     * deleted explicitly first. When the wipe completes the system kills and
+     * restarts the process — anything after this call never runs.
+     */
+    fun resetAppData() {
+        runCatching {
+            (appContext.getExternalFilesDirs(null) + appContext.getExternalCacheDirs())
+                .filterNotNull()
+                .filter { it.exists() }
+                .forEach { it.deleteRecursively() }
+        }
+        runCatching {
+            (appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+                ?.clearApplicationUserData()
+        }
+    }
+
     init {
         DetectionServiceHost.engineProvider = { detection }
         RecorderServiceHost.engineProvider = { recorder }
