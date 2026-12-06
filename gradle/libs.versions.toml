@@ -7,6 +7,7 @@ kotlin = "2.0.21"
 coreKtx = "1.15.0"
 activityCompose = "1.9.3"
 appcompat = "1.7.0"
+biometric = "1.1.0"
 composeBom = "2024.12.01"
 conscrypt = "2.5.2"
 coroutines = "1.9.0"
@@ -17,6 +18,7 @@ junit = "4.13.2"
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
+androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
