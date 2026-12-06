@@ -4,6 +4,81 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.15] — 2026-12-06
+
+The release that makes the dangerous parts of oneCR look dangerous and act
+like it. The Danger zone turns red, gains a **factory reset**, and every
+destructive action — uninstall, reset, the rollback's forced uninstall —
+now ends with the phone asking the person holding it to prove they are the
+device's main user. The rollback helper went invisible and automatic, and
+the update surfaces were decluttered: fewer buttons, fixed positions,
+color-coded by what they do.
+
+### Added
+- **Reset oneCR (Danger zone)** — a factory reset that keeps the app
+  installed: three staged warnings (what is erased, the point of no
+  return, the final ask), then the phone verifies it's you, then
+  *everything* is wiped — every recording, every setting, the whole event
+  log, downloaded models, the onboarding you completed — and oneCR
+  restarts from zero and walks you through setup again.
+  `clearApplicationUserData` handles internal storage; the app-specific
+  external directories are deleted explicitly first, since the system
+  wipe does not cover them.
+- **Device-credential verification for destructive actions** — uninstall
+  oneCR (Settings and the discontinued page), reset oneCR, and the
+  rollback's "Uninstall & continue" all end with Android's own
+  "Verify it's you" sheet: fingerprint, face, PIN, pattern or password —
+  whatever the phone is locked with (`androidx.biometric` with
+  `BIOMETRIC_WEAK | DEVICE_CREDENTIAL`, ConfirmCredential fallbacks on
+  older APIs). The dialogs already warned; the sheet proves the phone's
+  main user is the one deciding. A device with no secure lock screen has
+  nothing to verify against — the gate fails open there, every warning
+  dialog having already been walked.
+
+### Changed
+- **The Danger zone is red** — header, tiles, titles and borders wear the
+  theme's error color behind a red outline (`DangerLink`), so destructive
+  controls cannot be mistaken for ordinary settings. The most destructive
+  action sits at the very bottom of the page.
+- **The rollback helper went silent** — no home-screen icon (the
+  MAIN/LAUNCHER intent-filter is gone) and no Recents entry: oneCR starts
+  it for a rollback and it runs by itself — saves the APK into its own
+  storage, opens the "Install unknown apps" screen when the grant is
+  missing, opens Android's uninstall dialog for oneCR without a tap,
+  opens the installer for the old version the moment the uninstall
+  completes, and — when it sees oneCR installed again — opens the
+  uninstall dialog **for itself**. Bumped to 1.1 (code 2) so it replaces
+  the 0.3.13/0.3.14 helper cleanly and the old icon disappears.
+- **The update page footer was decluttered** — the "Do not remind me
+  again" checkbox became one clickable block (checkbox, label and small
+  print together, no floating caption on a magic 44 dp indent); the
+  "allow installs" note moved to the top of the footer; **Other versions**
+  shows only on the forced (discontinued) update page — the regular page
+  lost its third competing decision.
+- **Rollback sheet rows got one job each** — one action button in a fixed
+  right-hand slot, color-coded by direction: filled tonal **Update** for
+  newer releases, red-outlined **Roll back** for older ones, quiet
+  **Installed** chip for the running build. The **Latest** tag moved
+  inline beside the version name; the notes button shrank to a single
+  icon under the action.
+- **The blocked-install card collapsed its four stacked actions** — one
+  full-width destructive button, two quiet side-by-side options beneath;
+  the "Open GitHub" link went away (it lives in every release's notes
+  dialog) and the card now names the verification step up front.
+- **The discontinued page reads top-down by recommendation** — primary
+  **Update oneCR** full-width on top, destructive **Delete oneCR**
+  outlined in the error color beneath, replacing the cramped 1:2 row
+  where Delete sat beside the recommended action as an equal.
+
+### Fixed
+- Button positioning across the new surfaces follows one pattern:
+  primary action prominent and full-width, secondary options quiet and
+  side-by-side beneath, destructive actions colored and verified against
+  the phone's lock. Fixed in this pass: three competing trailing controls
+  per version row, four stacked actions on the blocked card, a checkbox
+  block with a floating caption, and the Delete/Update equal-weight row
+  on the discontinued page.
+
 ## [0.3.14] — 2026-12-05
 
 The release that gives the update page a memory and the versions list a
