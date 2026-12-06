@@ -29,10 +29,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,9 +50,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.lmalakar.onecr.core.designsystem.component.MarkdownText
 import com.lmalakar.onecr.core.designsystem.component.PillChip
+import com.lmalakar.onecr.core.designsystem.component.rememberCredentialGate
 
 /**
  * Plain UI models for the rollback sheet (v0.3.11). Kept in the feature
@@ -150,6 +155,14 @@ data class RollbackBlockedUi(
  * the user taps the APK afterwards). v0.3.14 removes the direct-install
  * test option (it can only fail) and labels every row with its real
  * action: **Update** for newer targets, **Roll back** for older ones.
+ *
+ * v0.3.15 declutters what had grown organically: every version row now
+ * carries exactly one labeled action button (color-coded — blue-toned for
+ * an update, red-outlined for a roll back) with the notes behind a single
+ * ⓘ-style icon, the blocked card's four stacked actions collapse to one
+ * full-width destructive button plus two quiet side-by-side options, and
+ * the forced uninstall verifies the phone's main user through the device
+ * credential gate before Android is asked anything.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -185,6 +198,25 @@ fun RollbackSheet(
 
     // v0.3.12: the release whose notes the More button opened.
     var notesFor by remember { mutableStateOf<RollbackVersionUi?>(null) }
+
+    // v0.3.15: the device-credential gate — the blocked card's "Uninstall
+    // & continue" runs the phone's own verification before anything is
+    // handed to Android.
+    val credentialGate = rememberCredentialGate()
+    fun withCredentialVerification(action: () -> Unit) {
+        val gate = credentialGate
+        if (gate == null) {
+            action()
+            return
+        }
+        gate.authenticate(
+            title = "Verify it's you",
+            subtitle = "Confirm with your fingerprint, face, PIN or pattern",
+            onSuccess = action,
+            onUnavailable = action,
+            onCancelled = {},
+        )
+    }
 
     val chosen = pending
     if (chosen != null && !confirmingAgain) {
@@ -277,7 +309,7 @@ fun RollbackSheet(
                 RollbackBlockedCard(
                     blocked = blocked,
                     currentVersion = currentVersion,
-                    onUninstall = onUninstall,
+                    onUninstall = { withCredentialVerification(onUninstall) },
                     onUseHelperInstead = onUseHelperInstead,
                     onOpenDownloads = onOpenDownloads,
                 )
@@ -390,6 +422,16 @@ private fun VersionList(
     }
 }
 
+/**
+ * One release row, v0.3.15's layout: icon, version + date (with the Latest
+ * tag inline beside the name), then a trailing column with exactly TWO
+ * controls in fixed positions — the row's action button on top, the notes
+ * icon under it. The action is color-coded by what it does: a filled tonal
+ * blue-toned button for an Update (safe, in place), a red-outlined one for
+ * a Roll back (an uninstall is coming), a quiet Installed chip for the
+ * running build. Every row reads the same way, so tapping the wrong button
+ * is a choice, not an accident.
+ */
 @Composable
 private fun RollbackRow(
     release: RollbackVersionUi,
@@ -404,8 +446,7 @@ private fun RollbackRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 4.dp),
+            .padding(vertical = 4.dp, horizontal = 4.dp),
     ) {
         Icon(
             imageVector = if (release.isCurrent) {
@@ -421,17 +462,28 @@ private fun RollbackRow(
                 else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
             },
         )
+        // The identity column owns the remaining width; the two trailing
+        // controls stay fixed-width on the right.
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "v${release.version}",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = if (enabled || release.isCurrent) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "v${release.version}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (enabled || release.isCurrent) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                // v0.3.15: the Latest tag moved INLINE beside the name —
+                // a trailing chip plus an action button plus More was the
+                // three-cargo row the old layout had grown into.
+                if (newest) PillChip("Latest", emphasized = true)
+            }
             if (release.publishedAt.isNotEmpty()) {
                 Text(
                     text = "Published ${release.publishedAt.take(10)}",
@@ -440,39 +492,51 @@ private fun RollbackRow(
                 )
             }
         }
-        if (newest) PillChip("Latest", emphasized = true)
-        if (release.isCurrent) PillChip("Installed")
-        // v0.3.14: the row's action, labeled by what it actually does — a
-        // NEWER release is an update (installs in place, nothing is deleted);
-        // an older one is a roll back (Android forces the uninstall first).
-        // The current build stays disabled above with its Installed chip.
-        if (!release.isCurrent) {
-            if (release.isNewer) {
-                PillChip("Update", emphasized = true)
-            } else {
-                PillChip("Roll back")
-            }
-        }
+        // The trailing column: one action, one icon — same order every row.
+        Column(horizontalAlignment = Alignment.End) {
+            when {
+                release.isCurrent -> PillChip("Installed")
 
-        // v0.3.12: read this release's notes without leaving the sheet —
-        // the .md body rendered as markdown, the same renderer the update
-        // page's "What's new" uses. Always tappable, even on the installed
-        // row: reading is free.
-        TextButton(
-            onClick = onShowNotes,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-            modifier = Modifier.heightIn(min = 32.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.MoreHoriz,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(modifier = Modifier.size(4.dp))
-            Text(
-                text = "More",
-                style = MaterialTheme.typography.labelMedium,
-            )
+                // v0.3.14: the row's action, labeled by what it actually
+                // does. v0.3.15: it became a real button in the row's fixed
+                // right slot, colored by its direction — tonal for the safe
+                // in-place update, red-outlined for the destructive roll
+                // back (an uninstall is coming).
+                release.isNewer -> FilledTonalButton(
+                    onClick = onClick,
+                    enabled = enabled,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 32.dp),
+                ) {
+                    Text("Update", style = MaterialTheme.typography.labelMedium)
+                }
+
+                else -> OutlinedButton(
+                    onClick = onClick,
+                    enabled = enabled,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 32.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text("Roll back", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            // v0.3.12 → v0.3.15: the notes control shrank from a labeled
+            // text button to a single icon button under the action — always
+            // tappable, even on the installed row: reading is free.
+            IconButton(
+                onClick = onShowNotes,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.MoreHoriz,
+                    contentDescription = "Release notes",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -612,7 +676,7 @@ private fun RollbackProgressCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Button(onClick = onInstallHelper) {
+                    Button(onClick = onInstallHelper, modifier = Modifier.fillMaxWidth()) {
                         Text("Install rollback helper")
                     }
                     Text(
@@ -658,7 +722,7 @@ private fun RollbackProgressCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
-                    Button(onClick = onOpenHelper) {
+                    Button(onClick = onOpenHelper, modifier = Modifier.fillMaxWidth()) {
                         Text("Start rollback via helper")
                     }
                 }
@@ -750,7 +814,6 @@ private fun RollbackBlockedCard(
     onUseHelperInstead: () -> Unit,
     onOpenDownloads: () -> Unit,
 ) {
-    val uriHandler = LocalUriHandler.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -792,10 +855,10 @@ private fun RollbackBlockedCard(
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
             Text(
-                text = "oneCR must be uninstalled first. Uninstalling deletes everything the " +
-                    "app stores privately — every recording and every setting. Nothing is " +
+                text = "oneCR must be uninstalled first, which deletes everything the app " +
+                    "stores privately — every recording and every setting. Nothing is " +
                     "backed up anywhere, so copy out anything you cannot lose before you " +
-                    "continue.",
+                    "continue. Your phone verifies it's you before the uninstall opens.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
@@ -811,35 +874,36 @@ private fun RollbackBlockedCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
+            // v0.3.15: one full-width destructive button, then the two
+            // secondary options side by side beneath it — the old card stacked
+            // four actions in mixed orders and the taps drifted.
+            Button(
+                onClick = onUninstall,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Uninstall & continue")
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 2.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Button(
-                    onClick = onUninstall,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Uninstall & continue")
+                TextButton(onClick = onUseHelperInstead, modifier = Modifier.weight(1f)) {
+                    Text("Use the helper instead", textAlign = TextAlign.Center)
                 }
-                TextButton(onClick = onOpenDownloads) { Text("Open Downloads") }
+                TextButton(onClick = onOpenDownloads, modifier = Modifier.weight(1f)) {
+                    Text("Open Downloads", textAlign = TextAlign.Center)
+                }
             }
-            // v0.3.13: the manual way's escape hatch — the helper can take
-            // over with the same already-downloaded APK.
-            TextButton(onClick = onUseHelperInstead) {
-                Text("Prefer the helper app to do this automatically?")
-            }
-            TextButton(onClick = {
-                runCatching { uriHandler.openUri(blocked.releaseUrl) }
-            }) { Text("Open GitHub") }
         }
     }
 }
@@ -865,9 +929,9 @@ private fun RollbackMethodChooserDialog(
         Triple(
             RollbackMethodUi.HELPER,
             "Helper app (automatic)",
-            "A tiny companion app is installed first (bundled — no download). It " +
-                "uninstalls oneCR, then opens the v${version.version} installer BY ITSELF. " +
-                "Two confirmations, zero file hunting.",
+            "A tiny companion app is installed first (bundled — no download). It has no " +
+                "home-screen icon: it runs by itself, uninstalls oneCR, opens the " +
+                "v${version.version} installer and deletes itself when the rollback is done.",
         ),
         Triple(
             RollbackMethodUi.MANUAL,
