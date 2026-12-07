@@ -26,6 +26,12 @@
     <!-- Triggers the system uninstall dialog for com.lmalakar.onecr — and
          for the helper's own self-cleanup uninstall (v0.3.15). -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!--
+        v0.3.16: the DanceReceiver's heads-up fallbacks ("Rollback ready —
+        tap to install" / "tap to remove the helper") need this on Android
+        13+; the helper's activity asks for it once, when the dance starts.
+    -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:label="oneCR Rollback Helper"
@@ -43,6 +49,25 @@
             android:name=".MainActivity"
             android:exported="true"
             android:excludeFromRecents="true" />
+
+        <!--
+            v0.3.16: the dance's safety net. Both actions are protected
+            system broadcasts (only the system can send them), so exported
+            is safe. They fire only when a dance is actually running (the
+            helper's persisted "apk_saved" flag):
+              - oneCR fully removed → resume at the installer step (activity
+                launch attempt + a heads-up "tap to install" fallback);
+              - oneCR added back → the "tap to remove the helper" cleanup.
+        -->
+        <receiver
+            android:name=".DanceReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_FULLY_REMOVED" />
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
 
         <!--
             Serves the saved rollback APK (filesDir/oneCR-rollback.apk) to the
