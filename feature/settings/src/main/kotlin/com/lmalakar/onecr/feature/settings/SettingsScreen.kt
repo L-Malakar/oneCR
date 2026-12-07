@@ -59,6 +59,8 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
@@ -191,11 +193,17 @@ fun SettingsScreen(
     onOpenHelperRollback: () -> Unit,
     onOpenRollbackDownloads: () -> Unit,
     onUseHelperForRollback: () -> Unit,
+    // v0.3.16: the bridge way + the data lifeline, mapped for the sheets.
+    rollbackBridgeAvailable: Boolean,
+    rollbackBridgeInstall: BridgeInstallUi?,
+    rollbackBackup: BackupStateUi?,
     // v0.3.13: the standalone uninstaller (Danger zone section). v0.3.15
     // adds the factory-reset entry beside it.
     onUninstallApp: () -> Unit,
     // v0.3.15: erase everything and restart fresh (Danger zone section).
     onResetApp: () -> Unit,
+    // v0.3.16: restore a data backup archive (SAF uri) — suspend, runs on IO.
+    onRestoreBackup: suspend (android.net.Uri) -> Result<Int>,
     currentVersion: String,
     modifier: Modifier = Modifier,
 ) {
@@ -208,6 +216,16 @@ fun SettingsScreen(
     // the user left it. ScrollState.Saver also survives tab switches and process
     // death.
     val rootScrollState = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+
+    // v0.3.16 (the user's scroll-memory request, everywhere): the sub-pages'
+    // scroll states are ALSO owned above the page switch now — scrolling the
+    // Permission center or the Event log, opening a system dialog or the
+    // notification center, coming back: every list stays exactly where the
+    // user left it, like any other app.
+    val permissionScrollState = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val eventLogListState = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
 
     // System back returns from the sub-pages to the settings root instead of
     // leaving the app (v0.2.3).
@@ -278,6 +296,10 @@ fun SettingsScreen(
                 onUseHelperForRollback = onUseHelperForRollback,
                 onUninstallApp = onUninstallApp,
                 onResetApp = onResetApp,
+                onRestoreBackup = onRestoreBackup,
+                rollbackBridgeAvailable = rollbackBridgeAvailable,
+                rollbackBridgeInstall = rollbackBridgeInstall,
+                rollbackBackup = rollbackBackup,
                 currentVersion = currentVersion,
                 scrollState = rootScrollState,
                 modifier = modifier,
@@ -286,12 +308,14 @@ fun SettingsScreen(
             SettingsPage.PERMISSIONS -> PermissionCenterScreen(
                 permissions = permissions,
                 onRefreshPermissions = onRefreshPermissions,
+                scrollState = permissionScrollState,
                 onBack = { page = SettingsPage.ROOT },
                 modifier = modifier,
             )
 
             SettingsPage.EVENT_LOG -> EventLogScreen(
                 events = recentEvents,
+                listState = eventLogListState,
                 onClear = onClearEventLog,
                 onBack = { page = SettingsPage.ROOT },
                 modifier = modifier,
@@ -351,6 +375,12 @@ private fun RootSettings(
     onUninstallApp: () -> Unit,
     // v0.3.15: erase everything and restart fresh (Danger zone section).
     onResetApp: () -> Unit,
+    // v0.3.16: the bridge way + the data lifeline, mapped for the sheets.
+    rollbackBridgeAvailable: Boolean,
+    rollbackBridgeInstall: BridgeInstallUi?,
+    rollbackBackup: BackupStateUi?,
+    // v0.3.16: restore a data backup archive (SAF uri) — suspend, runs on IO.
+    onRestoreBackup: suspend (android.net.Uri) -> Result<Int>,
     currentVersion: String,
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
@@ -361,9 +391,13 @@ private fun RootSettings(
     val permissionSnapshot by permissions.collectAsState()
     val verifyScope = rememberCoroutineScope()
     var verifyResult by remember { mutableStateOf<ShellCommandResult?>(null) }
-    // v0.3.11: the rollback sheet opens from the Version section at the end
+    // v0.3.11: the version sheet opens from the Version section at the end
     // of the list; the sheet itself self-loads the release catalog.
-    var showRollbackSheet by rememberSaveable { mutableStateOf(false) }
+    // v0.3.16: the single sheet became TWO entries with a clean split — the
+    // user asked for a rollback page that shows ONLY old versions and an
+    // update page (same layout) that shows ONLY new ones. The filter value
+    // is the sheet state: null = closed.
+    var versionSheetFilter by rememberSaveable { mutableStateOf<RollbackSheetFilter?>(null) }
 
     // v0.3.13: the uninstaller's staged confirmations — 1 warning, 2 the
     // reminder, 3 the final ask. 0 means the dialogs are all closed.
@@ -374,6 +408,33 @@ private fun RootSettings(
     // actually happens.
     var resetStep by rememberSaveable { mutableStateOf(0) }
     val credentialGate = rememberCredentialGate()
+
+    // v0.3.16: the data lifeline's restore path. The SAF picker hands the
+    // chosen zip to :app, which unpacks it into the private directories; a
+    // restart afterwards is what makes the restored preferences load.
+    val context = LocalContext.current
+    var restoreBusy by remember { mutableStateOf(false) }
+    var restoreMessage by remember { mutableStateOf<String?>(null) }
+    var restoreNeedsRestart by remember { mutableStateOf(false) }
+    val restoreScope = rememberCoroutineScope()
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        restoreBusy = true
+        restoreScope.launch {
+            val result = onRestoreBackup(uri)
+            restoreBusy = false
+            result.fold(
+                onSuccess = { count ->
+                    restoreNeedsRestart = true
+                    restoreMessage =
+                        "Restored $count file(s) from the backup. Restart oneCR to load them."
+                },
+                onFailure = { restoreMessage = "Restore failed: ${it.message}" },
+            )
+        }
+    }
 
     /** Runs [action] only after the phone's own lock screen vouches for the user. */
     fun withCredentialVerification(action: () -> Unit) {
@@ -637,14 +698,38 @@ private fun RootSettings(
         // downgrade, then downloads through the system DownloadManager and
         // walks a blocked install through the uninstall route (v0.3.12).
         // v0.3.13: the way-chooser (helper / manual — v0.3.14 dropped the
-        // direct test option) renders inside
-        // the sheet after the confirmations.
+        // direct test option) renders inside the sheet after the confirmations.
+        //
+        // v0.3.16: the user asked for a clean split — a ROLLBACK page that
+        // lists only old versions and an UPDATE page (same layout) that
+        // lists only new ones. Both live here under "Version", plus the
+        // restore entry that makes the uninstall-first rollback recoverable.
         SectionHeader("Version")
+        SettingsLink(
+            icon = Icons.Filled.RocketLaunch,
+            title = "Update oneCR",
+            detail = "Newer releases · current v$currentVersion",
+            onClick = { versionSheetFilter = RollbackSheetFilter.NEWER_ONLY },
+        )
         SettingsLink(
             icon = Icons.Filled.History,
             title = "Roll back oneCR",
-            detail = "Install any published release · current v$currentVersion",
-            onClick = { showRollbackSheet = true },
+            detail = "Older releases · the bridge way keeps all your data",
+            onClick = { versionSheetFilter = RollbackSheetFilter.OLDER_ONLY },
+        )
+        SettingsLink(
+            icon = Icons.Filled.SettingsBackupRestore,
+            title = "Restore a data backup",
+            detail = if (restoreBusy) {
+                "Restoring…"
+            } else {
+                "Bring recordings and settings back from a rollback backup (zip)"
+            },
+            onClick = {
+                if (!restoreBusy) {
+                    restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                }
+            },
         )
 
         // v0.3.13: the danger zone — a real uninstaller. Three stages of
@@ -674,7 +759,7 @@ private fun RootSettings(
         )
     }
 
-    if (showRollbackSheet) {
+    if (versionSheetFilter != null) {
         RollbackSheet(
             catalog = rollbackCatalog,
             progress = rollbackProgress,
@@ -691,7 +776,11 @@ private fun RootSettings(
             onOpenHelper = onOpenHelperRollback,
             onOpenDownloads = onOpenRollbackDownloads,
             onUseHelperInstead = onUseHelperForRollback,
-            onDismiss = { showRollbackSheet = false },
+            onDismiss = { versionSheetFilter = null },
+            filter = versionSheetFilter ?: RollbackSheetFilter.ALL,
+            bridgeAvailable = rollbackBridgeAvailable,
+            bridgeInstall = rollbackBridgeInstall,
+            backup = rollbackBackup,
         )
     }
 
@@ -873,6 +962,30 @@ private fun RootSettings(
             },
             dismissButton = {
                 TextButton(onClick = { resetStep = 0 }) { Text("Cancel") }
+            },
+        )
+    }
+    // v0.3.16: the restore flow's result — success asks for a restart (a
+    // fresh process is what actually reads the restored preferences); a
+    // failure just reports.
+    restoreMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { restoreMessage = null },
+            icon = {
+                Icon(imageVector = Icons.Filled.SettingsBackupRestore, contentDescription = null)
+            },
+            title = { Text(if (restoreNeedsRestart) "Restore complete" else "Restore failed") },
+            text = { Text(message) },
+            confirmButton = {
+                Button(onClick = {
+                    restoreMessage = null
+                    if (restoreNeedsRestart) restartApp(context)
+                }) {
+                    Text(if (restoreNeedsRestart) "Restart now" else "Close")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { restoreMessage = null }) { Text("Later") }
             },
         )
     }
@@ -1424,4 +1537,25 @@ private fun ModeRow(
             )
         }
     }
+}
+
+/**
+ * v0.3.16: relaunches oneCR with a fresh process — the only way the restored
+ * SharedPreferences are actually read, since Android caches them per process.
+ * The launch intent goes out first (a new task, old one cleared), then the
+ * old process drops itself; the system brings the new one up from the intent.
+ */
+private fun restartApp(context: Context) {
+    runCatching {
+        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        intent?.addFlags(
+            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK,
+        )
+        if (intent != null) context.startActivity(intent)
+    }
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+        { Runtime.getRuntime().exit(0) },
+        300,
+    )
 }
