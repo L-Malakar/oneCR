@@ -17,7 +17,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,11 +88,16 @@ import com.lmalakar.onecr.service.detection.CallDetectionService
 import com.lmalakar.onecr.service.detection.DetectionContract
 import com.lmalakar.onecr.ui.dashboard.DashboardScreen
 import com.lmalakar.onecr.ui.notifications.NotificationCenterScreen
+import com.lmalakar.onecr.ui.notifications.NotifTab
 import com.lmalakar.onecr.ui.update.DiscontinuedScreen
 import com.lmalakar.onecr.ui.update.UpdateScreen
 import com.lmalakar.onecr.feature.settings.RollbackSheet
+import com.lmalakar.onecr.feature.settings.BackupStateUi
+import com.lmalakar.onecr.feature.settings.BridgeInstallUi
 import com.lmalakar.onecr.feature.settings.UpdateCheckUi
+import com.lmalakar.onecr.update.BridgeInstallState
 import com.lmalakar.onecr.update.GithubReleases
+import com.lmalakar.onecr.update.RollbackDataBackup
 import com.lmalakar.onecr.update.DownloadState
 import com.lmalakar.onecr.update.ManualCheck
 import com.lmalakar.onecr.update.RollbackBlockReason
@@ -184,6 +192,23 @@ fun OneCRApp(container: AppContainer) {
     val helperInstalled by container.updateCoordinator.helperInstalled.collectAsState()
     val updateDownloadState by container.updateCoordinator.download.collectAsState()
 
+    // v0.3.16: the bridge way's install step + the data lifeline, mapped for
+    // the sheets (the feature module cannot see the coordinator types).
+    val bridgeInstallRaw by container.updateCoordinator.bridgeInstall.collectAsState()
+    val backupStateRaw by container.updateCoordinator.backupState.collectAsState()
+    val bridgeInstallUi = when (val b = bridgeInstallRaw) {
+        BridgeInstallState.Idle -> BridgeInstallUi.Idle
+        BridgeInstallState.Installing -> BridgeInstallUi.Installing
+        BridgeInstallState.Done -> BridgeInstallUi.Done
+        is BridgeInstallState.Failed -> BridgeInstallUi.Failed(b.message)
+    }
+    val backupUi = when (val b = backupStateRaw) {
+        RollbackDataBackup.BackupState.Idle -> BackupStateUi.Idle
+        RollbackDataBackup.BackupState.Creating -> BackupStateUi.Creating
+        is RollbackDataBackup.BackupState.Done -> BackupStateUi.Done(b.fileName)
+        is RollbackDataBackup.BackupState.Failed -> BackupStateUi.Failed(b.message)
+    }
+
     // v0.3.14: the Later probe, the forced discontinued page and the update
     // page opened FROM it — plus the "Other versions" sheet the update page
     // can now raise from anywhere (discontinued mode included).
@@ -239,6 +264,16 @@ fun OneCRApp(container: AppContainer) {
     val currentTab = runCatching { TopLevelTab.valueOf(selectedTabName) }
         .getOrDefault(TopLevelTab.DASHBOARD)
     var lastBackAt by remember { mutableLongStateOf(0L) }
+
+    // v0.3.16 (the user's scroll-memory request): every scrolling surface
+    // keeps its exact position across tab switches, overlay open/close and
+    // process death. The states live HERE — above every AnimatedContent /
+    // AnimatedVisibility that would otherwise dispose them — and each screen
+    // just receives the one it scrolls with.
+    val dashboardScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val aboutScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val notifListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    var notifTabIndex by rememberSaveable { mutableIntStateOf(0) }
 
     fun openTab(tab: TopLevelTab) {
         if (tab.name == selectedTabName) return
@@ -457,6 +492,7 @@ fun OneCRApp(container: AppContainer) {
                     DashboardScreen(
                         container = container,
                         onOpenNotifications = { showNotificationCenter = true },
+                        scrollState = dashboardScroll,
                         modifier = Modifier.padding(innerPadding),
                     )
 
@@ -515,16 +551,21 @@ fun OneCRApp(container: AppContainer) {
                         },
                         onRetryRollback = container.updateCoordinator::retryRollback,
                         onOpenRollbackInstaller = container.updateCoordinator::launchInstaller,
-                        onUninstallForRollback = container.updateCoordinator::uninstallCurrentVersion,
+                        onUninstallForRollback = container.updateCoordinator::uninstallForRollback,
                         onInstallRollbackHelper = container.updateCoordinator::installHelperNow,
                         onOpenHelperRollback = container.updateCoordinator::handOffToHelper,
                         onOpenRollbackDownloads = container.updateCoordinator::openDownloads,
                         onUseHelperForRollback = container.updateCoordinator::switchToHelperRoute,
+                        rollbackBridgeAvailable = container.updateCoordinator.bridgeAvailable,
+                        rollbackBridgeInstall = bridgeInstallUi,
+                        rollbackBackup = backupUi,
                         onUninstallApp = container.updateCoordinator::uninstallCurrentVersion,
                         // v0.3.15: the Danger zone's factory reset — wipes all
                         // data and restarts the app fresh (after the dialogs
                         // and the device-credential gate).
                         onResetApp = container::resetAppData,
+                        // v0.3.16: the rollback data lifeline's restore path.
+                        onRestoreBackup = { uri -> container.restoreRollbackBackup(uri) },
                         currentVersion = container.appInfo.versionName,
                         modifier = Modifier.padding(innerPadding),
                     )
@@ -550,6 +591,9 @@ fun OneCRApp(container: AppContainer) {
     ) {
         NotificationCenterScreen(
             model = notificationModel,
+            listState = notifListState,
+            selectedTab = NotifTab.entries[notifTabIndex.coerceIn(0, NotifTab.entries.size - 1)],
+            onSelectTab = { notifTabIndex = it.ordinal },
             onRefreshPermissions = container::refreshPermissions,
             onStartDetection = { startDetectionService() },
             onBridgeAction = {
@@ -619,6 +663,7 @@ fun OneCRApp(container: AppContainer) {
             },
             onCheckForUpdates = { container.updateCoordinator.checkNow() },
             onOpenUpdatePage = { container.updateCoordinator.showPageIfAvailable() },
+            scrollState = aboutScroll,
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -724,6 +769,9 @@ fun OneCRApp(container: AppContainer) {
             onOpenDownloads = container.updateCoordinator::openDownloads,
             onUseHelperInstead = container.updateCoordinator::switchToHelperRoute,
             onDismiss = { showVersionsSheet = false },
+            bridgeAvailable = container.updateCoordinator.bridgeAvailable,
+            bridgeInstall = bridgeInstallUi,
+            backup = backupUi,
         )
     }
 }
@@ -757,12 +805,14 @@ private fun RollbackVersionUi.toUpdateInfo() = UpdateInfo(
 // enum and the feature module's UI enum (no reverse dependency).
 
 private fun RollbackMethod?.toUiMethod(): RollbackMethodUi? = when (this) {
+    RollbackMethod.BRIDGE -> RollbackMethodUi.BRIDGE
     RollbackMethod.HELPER -> RollbackMethodUi.HELPER
     RollbackMethod.MANUAL -> RollbackMethodUi.MANUAL
     null -> null
 }
 
 private fun RollbackMethodUi?.toCoordinatorMethod(): RollbackMethod? = when (this) {
+    RollbackMethodUi.BRIDGE -> RollbackMethod.BRIDGE
     RollbackMethodUi.HELPER -> RollbackMethod.HELPER
     RollbackMethodUi.MANUAL -> RollbackMethod.MANUAL
     null -> null
