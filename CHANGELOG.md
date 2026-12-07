@@ -4,6 +4,86 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.16] — 2026-12-07
+
+The release that makes rollback as safe as updating. A brand-new
+**Automatic — keeps your data** way downgrades in place through the
+privilege bridge (`pm install -r -d` — the one downgrade Android allows
+without an uninstall), so the helper/manual routes become the fallback
+instead of the price of admission. And because an uninstall may still be
+unavoidable on phones without a bridge, every destructive rollback now
+archives the app's data into Downloads first, with a one-tap restore in
+Settings. The version lists are split (a rollback page with only old
+versions, an update page with only new ones), the notification center
+learned category tabs, the event log asks before wiping, and every
+scrolling surface now keeps its place.
+
+### Added
+- **The bridge rollback way — rollback with update semantics** — the
+  chooser's new first option (shown whenever the privilege bridge
+  answers): the shell user runs `pm install -r -d` against the APK staged
+  in Downloads, replacing the app in place with the OLDER version while
+  Android keeps the data directory — no uninstall, no helper, no backup
+  math, exactly the safety an update already had. The sheet tracks the
+  shell through a dedicated card; a failed install changes nothing and
+  hands off to the helper way with one button.
+- **The rollback data lifeline** — before any uninstall-first rollback
+  (helper or manual), oneCR archives its whole private storage —
+  recordings and journals, the event log, models, settings and the
+  embedded-ADB identity — into `oneCR-data-backup-<version>-<timestamp>.zip`
+  in the public Downloads folder (MediaStore on Android 10+, the legacy
+  write grant on 8–9, `maxSdkVersion=28`). **Settings → Version → Restore
+  a data backup** unpacks a chosen archive back into the app (SAF picker,
+  path-sanitized against traversal) and restarts the process so the
+  restored preferences actually load — frozen old releases cannot import
+  anything themselves, but the data is never destroyed and any newer build
+  puts it all back.
+- **Update and Roll back are separate pages** — the user asked for a clean
+  split: Settings → Version now carries **Update oneCR** (lists only
+  releases NEWER than the installed build, every row a blue-toned Update)
+  and **Roll back oneCR** (only OLDER ones, every row a red-outlined Roll
+  back), same sheet, same layout, no mixed list; the update page's forced
+  "Other versions" keeps the full catalog.
+- **Notification category tabs** — the center is no longer one long feed:
+  four chips with live counts slice it into **All / Action needed / Errors
+  / Activity**, each with its own empty state; the selection and the list
+  position survive closing and reopening the center.
+- **The event log asks before it wipes** — "Clear log" opens a red
+  confirmation restating what is deleted and how many entries; only the
+  destructive confirm actually clears.
+- **Scroll memory everywhere** — the dashboard, the About page, the
+  notification center, the Permission center and the Event log keep their
+  exact scroll position across tab switches, overlay open/close and
+  process death (states hoisted above every `AnimatedContent` /
+  `AnimatedVisibility` that used to dispose them; the settings root has
+  kept its position since v0.2.5).
+
+### Changed
+- **The rollback's identity check moved in front of the destructive part**
+  — confirming an OLDER target now runs the device credential gate BEFORE
+  the way chooser opens (and the blocked card's "Uninstall & continue"
+  keeps its gate), so fingerprint/face/PIN/pattern proves the phone's main
+  user before any download-and-replace begins.
+- **The rollback helper (v1.2) lost its last stalls** — the "Install
+  unknown apps" grant is requested BEFORE the uninstall, so after the
+  system uninstall confirms, the installer opens immediately with zero
+  permission detours ("allow permission, tap next-next" is the whole
+  dance); the dance state persists in the helper's own storage and
+  resumes after a process kill; a new `DanceReceiver` answers
+  `PACKAGE_FULLY_REMOVED` by restarting the dance at the installer step
+  by itself (direct activity launch, plus a heads-up "Rollback ready —
+  tap to install" fallback for ROMs that block background starts), and
+  `PACKAGE_ADDED` posts the "tap to remove the helper" cleanup — the
+  icon-less helper can no longer strand a half-finished rollback. The
+  helper asks for the Android 13 notification permission once, when the
+  dance starts. (Helper bumped to 1.2 / code 3; the bundle inside the app
+  APK is rebuilt with it.)
+- **The rollback sheet's Uninstall & continue now guarantees the backup
+  first** — the destructive uninstall waits for the in-flight archive to
+  land (or honestly reports its failure) before Android is asked anything;
+  the Danger-zone uninstaller keeps its wipe-everything contract and
+  stays unbacked-up on purpose.
+
 ## [0.3.15] — 2026-12-06
 
 The release that makes the dangerous parts of oneCR look dangerous and act
