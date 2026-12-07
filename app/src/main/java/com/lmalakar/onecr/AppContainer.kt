@@ -31,6 +31,7 @@ import com.lmalakar.onecr.service.detection.DetectionServiceHost
 import com.lmalakar.onecr.service.detection.LiveCallState
 import com.lmalakar.onecr.service.recorder.RecorderServiceHost
 import com.lmalakar.onecr.service.recorder.RecordingEngine
+import com.lmalakar.onecr.update.RollbackDataBackup
 import com.lmalakar.onecr.update.UpdateCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -158,13 +159,27 @@ class AppContainer(appContext: Context) {
     /**
      * GitHub release check → update notification → update page → APK
      * download → system installer. Checked once per app open; Cancel only
-     * hides it for the session.
+     * hides it for the session. v0.3.16: the shell bridge rides along as a
+     * lambda — the rollback's BRIDGE way (`pm install -r -d`, in-place
+     * downgrade with the data untouched) runs through whichever provider is
+     * live when the command fires.
      */
     val updateCoordinator = UpdateCoordinator(
         appContext = appContext,
         scope = appScope,
         currentVersion = appInfo.versionName,
+        runPrivilegedShell = { command -> privilegeProvider.runShellCommand(command) },
     )
+
+    // ---- v0.3.16: rollback data lifeline ----------------------------------
+
+    /**
+     * Restores a rollback backup archive (picked through SAF in Settings →
+     * Version) back into the app's private directories. The caller restarts
+     * the process afterwards so the restored preferences are actually read.
+     */
+    suspend fun restoreRollbackBackup(archiveUri: android.net.Uri): Result<Int> =
+        RollbackDataBackup.restoreBackup(appContext, archiveUri)
 
     // ---- Appearance (v0.2.1) ----
     /** Compose-observable mirror of [AppSettingsStore.themeMode]; SYSTEM by default. */
