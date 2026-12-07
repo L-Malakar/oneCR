@@ -1,6 +1,11 @@
 package com.lmalakar.onecr.rollbackhelper
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
@@ -33,17 +38,22 @@ import java.util.concurrent.Executors
  *     content URI whose read grant is valid right now — while oneCR still
  *     exists. The FIRST thing this app does is copy the APK into its own
  *     private storage, where oneCR's uninstall cannot reach it.
- *  2. The "Install unknown apps" grant is requested by itself when missing;
- *     returning from that screen continues the dance automatically.
+ *  2. The "Install unknown apps" grant is requested by itself — BEFORE the
+ *     uninstall (v0.3.16), so after the uninstall the installer opens
+ *     immediately with zero permission detours.
  *  3. The helper opens Android's uninstall dialog FOR oneCR by itself —
  *     the system dialog is the confirmation; the user confirms there.
  *  4. The moment the uninstall completes, this helper — still running —
  *     opens the system installer for the saved APK. The user confirms one
- *     last time and the older version is on the device.
+ *     last time and the older version is on the device. If the helper's
+ *     process died in between, the DanceReceiver restarts the dance at the
+ *     installer step on its own (v0.3.16).
  *  5. When the helper sees oneCR installed again, it opens Android's
  *     uninstall dialog for ITSELF — cleanup without the user ever having
  *     to find an app that has no icon.
  *
+ * The whole dance state persists in a tiny prefs file, so a killed process
+ * resumes exactly where it stopped on the next launch.
  * If any step is cancelled, the buttons simply come back; nothing is lost
  * until the uninstall is actually confirmed. The helper never touches the
  * network and stores nothing beyond the one APK it is about to install.
@@ -84,16 +94,43 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         buildUi()
 
+        // v0.3.16: the dance survives process death — a fresh process reads
+        // the persisted stage before trusting the launch extras.
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         targetVersion = intent.getStringExtra(EXTRA_VERSION)
+            ?: prefs.getString(KEY_VERSION, null)
         sourceUri = intent.getStringExtra(EXTRA_APK_URI)?.let { Uri.parse(it) }
+        val savedStage = prefs.getString(KEY_STAGE, null)
+
         // A previous attempt may have left a finished copy behind.
         val leftover = File(filesDir, APK_NAME)
-        if (leftover.exists() && leftover.length() > 0L) apkFile = leftover
+        if (leftover.exists() && leftover.length() > 0L) {
+            apkFile = leftover
+            // The APK survived; the dance is resumable without a hand-off.
+            prefs.edit()
+                .putBoolean(KEY_APK_SAVED, true)
+                .putString(KEY_VERSION, targetVersion)
+                .apply()
+            if (savedStage == STAGE_INSTALLING) uninstallConfirmed = true
+        }
+
+        when {
+            // The receiver's restart path: oneCR is gone, go install.
+            intent.getBooleanExtra(EXTRA_CONTINUE_INSTALL, false) -> {
+                uninstallConfirmed = true
+                installAutoFired = false
+            }
+            // The receiver's cleanup path: offer the self-uninstall now.
+            intent.getBooleanExtra(EXTRA_SELF_DELETE, false) -> selfDeleteOnce()
+        }
         startCopy()
     }
 
     override fun onResume() {
         super.onResume()
+        // The dance came back to the foreground: any "tap to continue"
+        // notifications have done their job.
+        cancelNotifications()
         continueDance()
         refreshUi()
     }
@@ -142,6 +179,14 @@ class MainActivity : Activity() {
     }
 
     private fun apkReady(file: File) {
+        // v0.3.16: the dance is resumable from anywhere now — persist the
+        // stage so a killed process (or the DanceReceiver) picks up here.
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean(KEY_APK_SAVED, true)
+            .putString(KEY_VERSION, targetVersion)
+            .putString(KEY_STAGE, STAGE_READY)
+            .apply()
+        requestNotificationPermissionIfNeeded()
         status = "Ready — the v${targetVersion.orEmpty()} APK is saved safely " +
             "(${file.length() / 1024} kB)."
         refreshUi()
@@ -195,8 +240,24 @@ class MainActivity : Activity() {
                 }
             }
 
-            // oneCR still installed: the automatic uninstall step.
-            else -> autoUninstallOnce()
+            // oneCR still installed: v0.3.16 — make sure the helper's own
+            // "Install unknown apps" grant is in hand BEFORE the uninstall,
+            // so after it confirms, the installer opens immediately with no
+            // permission detour in between. This is the automation fix: the
+            // user's taps are Android's own dialogs only — Uninstall, Install.
+            else -> {
+                if (!canInstall()) {
+                    if (!grantAutoRequested) {
+                        grantAutoRequested = true
+                        status = "Opening Android's 'Install unknown apps' screen first — " +
+                            "that way the installer can open the moment the uninstall " +
+                            "confirms. Tap 'Allow installing'."
+                        requestInstallGrant()
+                    }
+                    return
+                }
+                autoUninstallOnce()
+            }
         }
     }
 
@@ -291,6 +352,34 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * v0.3.16: Android 13+ hides notifications the user has not granted —
+     * and the heads-up fallbacks are exactly what rescues a stalled dance.
+     * Asked once, right when the dance starts for real.
+     */
+    private fun requestNotificationPermissionIfNeeded() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val granted = checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            runCatching {
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                    REQUEST_POST_NOTIFICATIONS,
+                )
+            }
+        }
+    }
+
+    /** The dance surfaced — the receiver's fallback notifications are done. */
+    private fun cancelNotifications() {
+        runCatching {
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(NOTIFY_ROLLBACK_READY)
+            manager.cancel(NOTIFY_CLEANUP)
+        }
+    }
+
     private fun pickApkManually() {
         try {
             startActivityForResult(
@@ -315,6 +404,11 @@ class MainActivity : Activity() {
                 if (resultCode == RESULT_OK) {
                     uninstallConfirmed = true
                     installAutoFired = true // the resume after this must not re-fire
+                    // v0.3.16: if this process dies before the installer
+                    // opens, the DanceReceiver restarts the dance here.
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_STAGE, STAGE_INSTALLING)
+                        .apply()
                     status = "oneCR uninstalled — opening the v${targetVersion.orEmpty()} installer…"
                     refreshUi()
                     openInstaller()
@@ -341,6 +435,9 @@ class MainActivity : Activity() {
 
             REQUEST_SELF_DELETE -> {
                 if (resultCode == RESULT_OK) {
+                    // v0.3.16: the dance is finished — forget everything so a
+                    // stray broadcast never restarts a completed rollback.
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().clear().apply()
                     status = "Helper removed. oneCR v${targetVersion.orEmpty()} is installed — enjoy!"
                     steps = ""
                     // All the fallback buttons are pointless now.
@@ -512,9 +609,90 @@ class MainActivity : Activity() {
         const val EXTRA_APK_URI = "com.lmalakar.onecr.rollbackhelper.extra.APK_URI"
 
         /**
-         * v0.3.15: the pause before an automatic step fires — enough for the
-         * status text to paint, short enough that the dance still feels
-         * instant.
+         * v0.3.16: DanceReceiver → helper activity — "oneCR is uninstalled,
+         * resume at the installer step". The activity answers by continuing
+         * the dance without any hand-off or extra tap.
+         */
+        const val EXTRA_CONTINUE_INSTALL = "com.lmalakar.onecr.rollbackhelper.extra.CONTINUE_INSTALL"
+
+        /**
+         * v0.3.16: DanceReceiver → helper activity — "the older version is
+         * back, offer the self-cleanup now".
+         */
+        const val EXTRA_SELF_DELETE = "com.lmalakar.onecr.rollbackhelper.extra.SELF_DELETE"
+
+        // v0.3.16: the persisted dance state — the receiver and a restarted
+        // process both read it, so the rollback survives anything short of
+        // the helper itself being uninstalled.
+        const val PREFS = "helper_state"
+        const val KEY_APK_SAVED = "apk_saved"
+        const val KEY_VERSION = "target_version"
+        const val KEY_STAGE = "stage"
+        const val STAGE_READY = "ready"
+        const val STAGE_INSTALLING = "installing"
+        const val STAGE_DONE = "done"
+
+        /** The package this helper exists to roll back. */
+        const val MAIN_PACKAGE = "com.lmalakar.onecr"
+
+        /** Action on the helper activity: resume the dance at the installer. */
+        const val ACTION_CONTINUE_INSTALL = "com.lmalakar.onecr.rollbackhelper.CONTINUE_INSTALL"
+
+        /** Notification ids — one per fallback, cancelled together on resume. */
+        const val NOTIFY_ROLLBACK_READY = 101
+        const val NOTIFY_CLEANUP = 102
+
+        private const val CHANNEL_ID = "rollback"
+
+        /**
+         * v0.3.16: the heads-up fallback the DanceReceiver posts when it
+         * cannot bring the helper activity up by itself (Android 10+
+         * background-activity starts). One tap opens the helper at the right
+         * step; the activity cancels it the moment it surfaces.
+         */
+        fun postNotification(context: Context, title: String, text: String, extra: String, id: Int) {
+            runCatching {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    manager.createNotificationChannel(
+                        NotificationChannel(
+                            CHANNEL_ID,
+                            "Rollback progress",
+                            NotificationManager.IMPORTANCE_HIGH,
+                        ).apply { description = "What the rollback helper is doing" },
+                    )
+                }
+                val tap = PendingIntent.getActivity(
+                    context,
+                    id,
+                    Intent(context, MainActivity::class.java)
+                        .setAction("com.lmalakar.onecr.rollbackhelper.NOTIFY.$id")
+                        .putExtra(extra, true)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                val builder = if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    Notification.Builder(context, CHANNEL_ID)
+                } else {
+                    @Suppress("DEPRECATION")
+                    Notification.Builder(context)
+                }
+                val notification = builder
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setStyle(Notification.BigTextStyle().bigText(text))
+                    .setContentIntent(tap)
+                    .setAutoCancel(true)
+                    .build()
+                manager.notify(id, notification)
+            }
+        }
+
+        /**
+         * v0.3.16: how long the status text waits before an automatic step
+         * fires — enough for the text to paint, short enough that the dance
+         * still feels instant.
          */
         private const val AUTO_STEP_DELAY_MS = 600L
 
@@ -523,5 +701,6 @@ class MainActivity : Activity() {
         private const val REQUEST_UNINSTALL = 41
         private const val REQUEST_PICK_APK = 42
         private const val REQUEST_SELF_DELETE = 43
+        private const val REQUEST_POST_NOTIFICATIONS = 44
     }
 }
