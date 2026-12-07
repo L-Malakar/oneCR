@@ -15,6 +15,7 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.lmalakar.onecr.MainActivity
+import com.lmalakar.onecr.privilege.api.ShellCommandResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,10 +85,26 @@ enum class RollbackBlockReason {
  * v0.3.14: DIRECT is gone. Handing an older APK straight to the installer
  * can only ever end on Android's bare "App not installed" refusal — it was
  * kept through v0.3.13 purely as a test harness, and the tests are done:
- * the downgrade block is real. Two ways remain: the helper app and the
+ * the downgrade block is real. Two ways remained: the helper app and the
  * manual Downloads route.
+ *
+ * v0.3.16: BRIDGE joins as the recommended way whenever the privilege bridge
+ * (embedded ADB / Shizuku) is healthy. The shell user is allowed the `-d`
+ * downgrade flag, so `pm install -r -d` REPLACES the app in place — no
+ * uninstall anywhere, and Android keeps every byte of app data by itself,
+ * exactly like an update does.
  */
 enum class RollbackMethod {
+
+    /**
+     * v0.3.16: the privilege bridge runs `pm install -r -d` against the APK
+     * staged in the public Downloads folder — an in-place downgrade with the
+     * data left untouched. Needs a connected shell bridge (Android 11+
+     * wireless debugging or Shizuku); the chooser only offers it when the
+     * bridge answers.
+     */
+    BRIDGE,
+
     /**
      * The bundled oneCR Rollback Helper app does the dance: oneCR hands it
      * the downloaded APK, the helper copies it into its own storage, waits
@@ -116,6 +133,21 @@ data class RollbackBlocked(
     /** True when the APK landed in the public Downloads folder. */
     val apkInDownloads: Boolean,
 )
+
+/**
+ * v0.3.16: the BRIDGE way's install step. After the APK lands in Downloads,
+ * the shell bridge runs `pm install -r -d` — the sheet's card tracks the
+ * shell through here. Done means Android accepted the downgrade in place;
+ * the system kills and restarts oneCR momentarily with the data untouched.
+ */
+sealed interface BridgeInstallState {
+    data object Idle : BridgeInstallState
+    data object Installing : BridgeInstallState
+
+    /** The old version is installed — oneCR restarts on it by itself. */
+    data object Done : BridgeInstallState
+    data class Failed(val message: String) : BridgeInstallState
+}
 
 /**
  * v0.3.11: state of the rollback catalog — the list of published releases
@@ -159,6 +191,12 @@ class UpdateCoordinator(
     private val scope: CoroutineScope,
     private val currentVersion: String,
     private val fetch: suspend (url: String) -> String? = ::httpGet,
+    /**
+     * v0.3.16: the shell bridge as a lambda (evaluated per call so a mode
+     * switch mid-session is always seen live). Null or a disconnected bridge
+     * simply keeps the BRIDGE rollback way out of the chooser.
+     */
+    private val runPrivilegedShell: (suspend (String) -> ShellCommandResult)? = null,
 ) {
 
     private val _available = MutableStateFlow<UpdateInfo?>(null)
@@ -218,6 +256,22 @@ class UpdateCoordinator(
      */
     private val _helperInstalled = MutableStateFlow(false)
     val helperInstalled: StateFlow<Boolean> = _helperInstalled.asStateFlow()
+
+    // ---- v0.3.16: the bridge way + the data lifeline ----------------------
+
+    private val _bridgeInstall = MutableStateFlow<BridgeInstallState>(BridgeInstallState.Idle)
+    /** The BRIDGE way's `pm install -r -d` step, tracked for the sheet's card. */
+    val bridgeInstall: StateFlow<BridgeInstallState> = _bridgeInstall.asStateFlow()
+
+    private val _backupState = MutableStateFlow<RollbackDataBackup.BackupState>(
+        RollbackDataBackup.BackupState.Idle,
+    )
+    /**
+     * v0.3.16: the data lifeline — for the uninstall-first ways (helper,
+     * manual) oneCR archives its data into Downloads before anything is
+     * deleted. The BRIDGE way skips it (nothing is deleted at all).
+     */
+    val backupState: StateFlow<RollbackDataBackup.BackupState> = _backupState.asStateFlow()
 
     /** True while the helper's installer is open and the hand-off is pending. */
     @Volatile
@@ -600,6 +654,9 @@ class UpdateCoordinator(
         _rollbackMethod.value = null
         rollbackDmId = null
         awaitingHelperInstall = false
+        // v0.3.16: the bridge way and the backup lifeline ride along.
+        _bridgeInstall.value = BridgeInstallState.Idle
+        _backupState.value = RollbackDataBackup.BackupState.Idle
     }
 
     private suspend fun downloadApk(info: UpdateInfo, rollback: Boolean = false) {
@@ -671,10 +728,18 @@ class UpdateCoordinator(
                 // the APK sits in filesDir, which the uninstall deletes. The
                 // helper way still works from here — the hand-off grant is
                 // valid while oneCR is alive to serve the URI. Manual keeps
-                // the v0.3.12 pre-flight.
+                // the v0.3.12 pre-flight. v0.3.16: the bridge way stages the
+                // file into public Downloads first (shell cannot read
+                // filesDir), and the uninstall-first ways take the data
+                // backup before anything destructive can happen.
                 when (_rollbackMethod.value) {
-                    RollbackMethod.HELPER -> handOffToHelper()
+                    RollbackMethod.BRIDGE -> startBridgeRollbackInstall(info, staged = false)
+                    RollbackMethod.HELPER -> {
+                        ensureRollbackBackup(info)
+                        handOffToHelper()
+                    }
                     else -> {
+                        ensureRollbackBackup(info)
                         val block = rollbackInstallBlock(target, info, apkInDownloads = false)
                         if (block != null) {
                             _rollbackBlocked.value = block
@@ -828,6 +893,186 @@ class UpdateCoordinator(
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
+    }
+
+    // ------------------------------------------------------------------
+    // v0.3.16 — the bridge way, the data lifeline and the safer uninstall
+    // ------------------------------------------------------------------
+
+    /**
+     * The chooser shows the BRIDGE way only when a shell bridge could exist
+     * at all. A per-call probe inside [startBridgeRollbackInstall] catches a
+     * bridge that died between the chooser and the install.
+     */
+    val bridgeAvailable: Boolean get() = runPrivilegedShell != null
+
+    /** True when installing [info] means replacing a NEWER build — an uninstall-first rollback. */
+    private fun isOlderTarget(info: UpdateInfo): Boolean =
+        info.versionName != currentVersion && !GithubReleases.isNewer(currentVersion, info.versionName)
+
+    /**
+     * The rollback data lifeline: archive everything oneCR stores into the
+     * public Downloads folder BEFORE an uninstall can delete it. Only the
+     * uninstall-first ways (helper, manual) need it — the bridge downgrades
+     * in place and Android keeps the data by itself. Failures surface in
+     * [backupState] and never block the flow: the destructive step stays
+     * user-confirmed and the user can still copy things out by hand.
+     */
+    private fun ensureRollbackBackup(info: UpdateInfo) {
+        if (!isOlderTarget(info)) return
+        when (_backupState.value) {
+            is RollbackDataBackup.BackupState.Creating,
+            is RollbackDataBackup.BackupState.Done,
+            -> return
+            else -> Unit
+        }
+        _backupState.value = RollbackDataBackup.BackupState.Creating
+        scope.launch {
+            val result = RollbackDataBackup.createBackup(appContext, currentVersion)
+            _backupState.value = result.fold(
+                onSuccess = { RollbackDataBackup.BackupState.Done(it) },
+                onFailure = {
+                    RollbackDataBackup.BackupState.Failed(
+                        it.message ?: "backup failed",
+                    )
+                },
+            )
+        }
+    }
+
+    /**
+     * The BRIDGE way, end to end. [staged] marks the APK already sitting in
+     * the public Downloads folder (the system DownloadManager path); the
+     * legacy in-app fallback instead copies it out of filesDir first — the
+     * shell user cannot read oneCR's private storage, Downloads it can.
+     *
+     * The install command is the whole trick: `pm install -r -d` runs as
+     * UID 2000 through the bridge, and `-d` is the one flag Android reserves
+     * for exactly this — an in-place DOWNGRADE that replaces the APK while
+     * keeping the data directory, i.e. rollback with update semantics.
+     */
+    private fun startBridgeRollbackInstall(info: UpdateInfo, staged: Boolean) {
+        if (runPrivilegedShell == null) {
+            _bridgeInstall.value = BridgeInstallState.Failed("no privilege bridge is configured")
+            return
+        }
+        _bridgeInstall.value = BridgeInstallState.Installing
+        scope.launch {
+            val path = if (staged) {
+                val apk = publicRollbackApk(info)
+                if (!apk.exists() || apk.length() == 0L) {
+                    _bridgeInstall.value = BridgeInstallState.Failed("the downloaded APK went missing")
+                    return@launch
+                }
+                "/storage/emulated/0/Download/${apk.name}"
+            } else {
+                stageApkForShell(info)
+            }
+            if (path == null) {
+                _bridgeInstall.value = BridgeInstallState.Failed("could not stage the APK for the bridge")
+                return@launch
+            }
+            val result = runPrivilegedShell("pm install -r -d \"$path\"")
+            val output = result.combinedOutput.trim()
+            if (result.ok && output.contains("Success")) {
+                _bridgeInstall.value = BridgeInstallState.Done
+                // Android kills and restarts the process the moment the
+                // replace lands; the sheet shows the good news until then.
+            } else {
+                _bridgeInstall.value = BridgeInstallState.Failed(
+                    output.lineSequence().firstOrNull { it.isNotBlank() }
+                        ?.take(180) ?: "the bridge could not install the APK",
+                )
+            }
+        }
+    }
+
+    /**
+     * Copies the in-app-fallback APK (filesDir) into public Downloads so the
+     * shell bridge can read it. Returns the /storage path, or null when the
+     * copy cannot be made (scoped-storage refusal, DownloadManager missing).
+     */
+    private suspend fun stageApkForShell(info: UpdateInfo): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val source = File(updateDir(), "oneCR-v${info.versionName}.apk")
+            if (!source.exists() || source.length() == 0L) return@runCatching null
+            val name = "oneCR-v${info.versionName}.apk"
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(
+                        android.provider.MediaStore.Downloads.MIME_TYPE,
+                        "application/vnd.android.package-archive",
+                    )
+                    put(
+                        android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS,
+                    )
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = appContext.contentResolver
+                val uri = resolver.insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    values,
+                ) ?: return@runCatching null
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        source.inputStream().use { it.copyTo(out, 64 * 1024) }
+                    } ?: return@runCatching null
+                    val done = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, done, null, null)
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw t
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val downloads = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS,
+                )
+                if (!downloads.isDirectory && !downloads.mkdirs()) return@runCatching null
+                File(downloads, name).outputStream().use { out ->
+                    source.inputStream().use { it.copyTo(out, 64 * 1024) }
+                }
+            }
+            "/storage/emulated/0/Download/$name"
+        }.getOrNull()
+    }
+
+    /**
+     * v0.3.16: the rollback sheet's "Uninstall & continue" now guarantees the
+     * data backup happened (or honestly failed) BEFORE the destructive step
+     * opens — the Danger-zone uninstaller keeps its wipe-everything contract
+     * and stays on [uninstallCurrentVersion] untouched.
+     */
+    fun uninstallForRollback() {
+        scope.launch {
+            when (_backupState.value) {
+                is RollbackDataBackup.BackupState.Creating -> {
+                    // The backup is mid-flight — let it land first. It was
+                    // started by the same flow that led here.
+                    while (_backupState.value is RollbackDataBackup.BackupState.Creating) {
+                        kotlinx.coroutines.delay(200)
+                    }
+                }
+                RollbackDataBackup.BackupState.Idle -> ensureRollbackBackupNow()
+                else -> Unit
+            }
+            uninstallCurrentVersion()
+        }
+    }
+
+    /** The blocking twin of [ensureRollbackBackup] for the uninstall gate. */
+    private suspend fun ensureRollbackBackupNow() {
+        if (_rollbackTarget.value == null) return
+        _backupState.value = RollbackDataBackup.BackupState.Creating
+        val result = RollbackDataBackup.createBackup(appContext, currentVersion)
+        _backupState.value = result.fold(
+            onSuccess = { RollbackDataBackup.BackupState.Done(it) },
+            onFailure = { RollbackDataBackup.BackupState.Failed(it.message ?: "backup failed") },
+        )
     }
 
     // ------------------------------------------------------------------
@@ -1017,14 +1262,24 @@ class UpdateCoordinator(
             if (apk.exists() && apk.length() > 0L) {
                 _download.value = DownloadState.Done(apk.absolutePath)
                 when (_rollbackMethod.value) {
-                    // The helper owns the whole dance from here.
-                    RollbackMethod.HELPER -> handOffToHelper()
+                    // v0.3.16: the bridge runs the in-place downgrade itself —
+                    // no uninstall, no helper, data untouched.
+                    RollbackMethod.BRIDGE -> startBridgeRollbackInstall(info, staged = true)
+
+                    // The helper owns the whole dance from here — but the data
+                    // backup rides along first (v0.3.16): the archive lands in
+                    // Downloads while oneCR is still alive to write it.
+                    RollbackMethod.HELPER -> {
+                        ensureRollbackBackup(info)
+                        handOffToHelper()
+                    }
 
                     // Manual (and the no-choice forward/same-version path):
                     // pre-flight, guided card when Android would refuse. A
                     // newer target sails through — an Update picked from the
                     // list installs in place, no uninstall needed.
                     else -> {
+                        ensureRollbackBackup(info)
                         val block = rollbackInstallBlock(apk, info, apkInDownloads = true)
                         if (block != null) {
                             _rollbackBlocked.value = block
