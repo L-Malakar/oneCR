@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -30,6 +33,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -59,6 +65,27 @@ import java.util.Date
 import java.util.Locale
 
 /**
+ * v0.3.16: the notification center's category tabs. The user asked for the
+ * feed to be SEPARATED into groups, each with its own tab — these are the
+ * four categories:
+ *
+ *  - [ALL] — everything, exactly the pre-0.3.16 feed;
+ *  - [ACTION] — items that need the user (permissions, bridge, detection);
+ *  - [ERRORS] — everything that went wrong;
+ *  - [ACTIVITY] — the detection/service event stream.
+ *
+ * The selected tab and the list's scroll position are owned by the caller
+ * (hoisted above the overlay), so closing and reopening the center — and
+ * switching tabs — behaves like any modern app: tabs keep their place.
+ */
+enum class NotifTab(val label: String) {
+    ALL("All"),
+    ACTION("Action needed"),
+    ERRORS("Errors"),
+    ACTIVITY("Activity"),
+}
+
+/**
  * The v0.2.2 notification center — one place for everything the app needs
  * (permissions, bridge, detection), every error, and the recent activity log.
  * Opened from the bell icon in the top bar.
@@ -75,6 +102,11 @@ import java.util.Locale
 @Composable
 fun NotificationCenterScreen(
     model: NotificationModel,
+    // v0.3.16: tab + scroll state are hoisted by the caller (OneCRApp) so
+    // they survive the overlay closing and the app switching tabs.
+    listState: LazyListState,
+    selectedTab: NotifTab,
+    onSelectTab: (NotifTab) -> Unit,
     onRefreshPermissions: () -> Unit,
     onStartDetection: () -> Unit,
     onBridgeAction: () -> Unit,
@@ -88,6 +120,10 @@ fun NotificationCenterScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { onRefreshPermissions() }
+
+    // Switching category tabs starts that category at the top; reopening the
+    // center does NOT reset anything (same tab, same scroll position).
+    LaunchedEffect(selectedTab) { listState.scrollToItem(0) }
 
     fun perform(item: NotificationItem) {
         when (item.id) {
@@ -166,40 +202,105 @@ fun NotificationCenterScreen(
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        if (model.isEmpty) {
+        // ---- v0.3.16: the category tabs ---------------------------------
+        // One row of chips under the top bar; every category shows its own
+        // count so the user can see where things live before switching. The
+        // row scrolls horizontally when four labels plus counts do not fit
+        // a narrow screen — nothing is ever clipped.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            NotifTab.entries.forEach { tab ->
+                val count = when (tab) {
+                    NotifTab.ALL -> model.items.size
+                    NotifTab.ACTION -> model.needs.size
+                    NotifTab.ERRORS -> model.errors.size
+                    NotifTab.ACTIVITY -> model.logs.size
+                }
+                FilterChip(
+                    selected = selectedTab == tab,
+                    onClick = { onSelectTab(tab) },
+                    label = { Text(text = "${tab.label} · $count", maxLines = 1) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+        // v0.3.16: the tab slices the feed; every category keeps the same
+        // card language, just without the noise from the others.
+        val tabEmpty = when (selectedTab) {
+            NotifTab.ALL -> model.isEmpty
+            NotifTab.ACTION -> model.needs.isEmpty()
+            NotifTab.ERRORS -> model.errors.isEmpty()
+            NotifTab.ACTIVITY -> model.logs.isEmpty()
+        }
+        if (tabEmpty) {
             EmptyState(
                 icon = Icons.Filled.Notifications,
-                title = "Nothing to show",
-                description = "When oneCR needs something — a permission, a restart, " +
-                    "or when an error happens — it shows up here.",
+                title = when (selectedTab) {
+                    NotifTab.ACTION -> "Nothing needs you"
+                    NotifTab.ERRORS -> "No errors"
+                    NotifTab.ACTIVITY -> "No recent activity"
+                    NotifTab.ALL -> "Nothing to show"
+                },
+                description = when (selectedTab) {
+                    NotifTab.ACTION ->
+                        "Permissions, the bridge and detection state land here when " +
+                            "something needs a decision."
+                    NotifTab.ERRORS ->
+                        "When a capture or detection step fails, the reason shows up here."
+                    NotifTab.ACTIVITY ->
+                        "Calls, service events and bridge changes stream through here."
+                    NotifTab.ALL ->
+                        "When oneCR needs something — a permission, a restart, " +
+                            "or when an error happens — it shows up here."
+                },
                 modifier = Modifier.weight(1f),
             )
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (model.needs.isNotEmpty()) {
-                    item(key = "header-needs") { SectionHeader("Needs attention") }
+                val showNeeds = selectedTab == NotifTab.ALL || selectedTab == NotifTab.ACTION
+                val showErrors = selectedTab == NotifTab.ALL || selectedTab == NotifTab.ERRORS
+                val showLogs = selectedTab == NotifTab.ALL || selectedTab == NotifTab.ACTIVITY
+                if (showNeeds && model.needs.isNotEmpty()) {
+                    if (selectedTab == NotifTab.ALL) {
+                        item(key = "header-needs") { SectionHeader("Needs attention") }
+                    }
                     model.needs.forEach { item ->
                         item(key = item.id) {
                             ActionCard(item = item, onAction = { perform(item) })
                         }
                     }
                 }
-                if (model.errors.isNotEmpty()) {
-                    item(key = "header-errors") { SectionHeader("Errors") }
+                if (showErrors && model.errors.isNotEmpty()) {
+                    if (selectedTab == NotifTab.ALL) {
+                        item(key = "header-errors") { SectionHeader("Errors") }
+                    }
                     model.errors.forEach { entry ->
                         item(key = entry.id) {
                             ActionCard(item = entry, onAction = null)
                         }
                     }
                 }
-                if (model.logs.isNotEmpty()) {
-                    item(key = "header-logs") { SectionHeader("Recent activity") }
+                if (showLogs && model.logs.isNotEmpty()) {
+                    if (selectedTab == NotifTab.ALL) {
+                        item(key = "header-logs") { SectionHeader("Recent activity") }
+                    }
                     model.logs.forEach { entry ->
                         item(key = entry.id) {
                             LogRow(entry)
