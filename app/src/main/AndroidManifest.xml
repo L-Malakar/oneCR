@@ -53,6 +53,17 @@
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
     <!--
+        v0.3.16: the rollback data lifeline writes its backup zip into the
+        public Downloads folder. Android 10+ does that through MediaStore
+        (no permission); Android 8–9 needs the legacy write grant, which this
+        declaration scopes to exactly those versions. Requested at the moment
+        a backup actually needs it.
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!--
         Package visibility (no QUERY_ALL_PACKAGES): only the Shizuku bridge and the
         fixed VoIP allowlist are visible to package queries.
     -->
