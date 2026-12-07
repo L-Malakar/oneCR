@@ -115,6 +115,12 @@ fun DashboardScreen(
     container: AppContainer,
     onOpenNotifications: () -> Unit,
     modifier: Modifier = Modifier,
+    // v0.3.16: hoisted by the shell — switching tabs and coming back keeps
+    // the dashboard scrolled exactly where the user left it.
+    scrollState: androidx.compose.foundation.ScrollState =
+        androidx.compose.runtime.saveable.rememberSaveable(
+            saver = androidx.compose.foundation.ScrollState.Saver,
+        ) { androidx.compose.foundation.ScrollState(0) },
 ) {
     val appInfo = container.appInfo
     val context = LocalContext.current
@@ -158,7 +164,7 @@ fun DashboardScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
