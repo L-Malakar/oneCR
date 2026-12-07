@@ -97,6 +97,12 @@ fun AboutScreen(
     onCheckForUpdates: () -> Unit = {},
     onOpenUpdatePage: () -> Unit = {},
     modifier: Modifier = Modifier,
+    // v0.3.16: hoisted by the shell — closing and reopening the About page
+    // keeps its scroll position, like every other screen now.
+    scrollState: androidx.compose.foundation.ScrollState =
+        androidx.compose.runtime.saveable.rememberSaveable(
+            saver = androidx.compose.foundation.ScrollState.Saver,
+        ) { androidx.compose.foundation.ScrollState(0) },
 ) {
     val context = LocalContext.current
 
@@ -136,7 +142,7 @@ fun AboutScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
