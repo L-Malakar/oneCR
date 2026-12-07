@@ -8,6 +8,7 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -82,6 +83,9 @@ fun PermissionCenterScreen(
     onRefreshPermissions: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    // v0.3.16: hoisted above the settings page switch — coming back from the
+    // guided flow, a system dialog or another page keeps the exact position.
+    scrollState: ScrollState = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) },
 ) {
     val context = LocalContext.current
     val snapshot by permissions.collectAsState()
@@ -166,7 +170,7 @@ fun PermissionCenterScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
