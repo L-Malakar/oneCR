@@ -29,10 +29,12 @@ android {
         applicationId = "com.lmalakar.onecr.rollbackhelper"
         minSdk = 26
         targetSdk = 35
-        // v0.3.16: bumped so the automated build replaces any v1.1 helper
+        // v0.3.17: bumped so the automated build replaces any v1.2 helper
         // already installed (versionCode must be >= installed to be accepted).
-        versionCode = 3
-        versionName = "1.2"
+        // v1.3 fixes the post-uninstall "App not found" stall and carries the
+        // data-backup courier (the zip rides back into the reinstalled app).
+        versionCode = 4
+        versionName = "1.3"
         resourceConfigurations += listOf("en")
     }
 
