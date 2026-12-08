@@ -961,8 +961,24 @@ class UpdateCoordinator(
                 _backupState.value = result.fold(
                     onSuccess = { RollbackDataBackup.BackupState.Done(it) },
                     onFailure = {
+                        // v0.3.18: a raw "… (Permission denied)" told the user
+                        // nothing. When the legacy storage grant is the cause
+                        // (Android 8–9 without the runtime write grant — the
+                        // exact bug report this release fixes), the message
+                        // names the fix instead of the exception.
+                        val raw = it.message ?: "backup failed"
+                        val needsLegacyGrant =
+                            Build.VERSION.SDK_INT < 29 &&
+                                !RollbackDataBackup.legacyStorageGranted(appContext)
                         RollbackDataBackup.BackupState.Failed(
-                            it.message ?: "backup failed",
+                            if (needsLegacyGrant) {
+                                "oneCR is missing the storage permission that writing " +
+                                    "the data backup into Downloads needs on this " +
+                                    "Android version — use the “Grant storage access” " +
+                                    "button in this sheet, then retry the rollback."
+                            } else {
+                                raw
+                            },
                         )
                     },
                 )
