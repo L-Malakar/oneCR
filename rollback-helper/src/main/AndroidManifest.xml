@@ -44,11 +44,18 @@
             is a background worker with no icon. Exported stays true because
             oneCR launches it explicitly by class name from a different app;
             excludeFromRecents keeps the dance out of the task switcher.
+
+            v0.3.17: launchMode=singleTask — the DanceReceiver's re-delivery
+            and the heads-up notification taps now land in onNewIntent of
+            the LIVE activity instead of stacking a second copy that re-fired
+            the installer while the first one was still opening (a slice of
+            the post-uninstall "App not found" confusion).
         -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:excludeFromRecents="true" />
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask" />
 
         <!--
             v0.3.16: the dance's safety net. Both actions are protected
