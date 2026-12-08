@@ -56,11 +56,20 @@
         v0.3.16: the rollback data lifeline writes its backup zip into the
         public Downloads folder. Android 10+ does that through MediaStore
         (no permission); Android 8–9 needs the legacy write grant, which this
-        declaration scopes to exactly those versions. Requested at the moment
-        a backup actually needs it.
+        declaration scopes to exactly those versions.
+
+        v0.3.18: the grant is now REQUESTED AT RUNTIME (the rollback sheet
+        asks before any destructive step) — v0.3.17 declared the permission
+        but never asked, so on Android 8–9 every backup died with
+        "Permission denied" and the rollback stopped. READ rides along for
+        the same versions: after the reinstall, the startup restore sweep
+        reads the archive straight out of Downloads.
     -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
     <!--
