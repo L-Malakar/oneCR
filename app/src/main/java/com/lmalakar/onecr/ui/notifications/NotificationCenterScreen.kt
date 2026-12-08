@@ -42,7 +42,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -114,7 +113,6 @@ fun NotificationCenterScreen(
     onRefreshPermissions: () -> Unit,
     onStartDetection: () -> Unit,
     onBridgeAction: () -> Unit,
-    onMarkAllSeen: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -173,7 +171,10 @@ fun NotificationCenterScreen(
             // under the system navigation buttons and the footer was cut off.
             .navigationBarsPadding(),
     ) {
-        // ---- Top bar (v0.2.4): themed title + back + "Mark read" ------------
+        // ---- Top bar (v0.2.4): themed title + back ---------------------------
+        // v0.3.18: the "Mark read" text button is gone (the user asked — it
+        // had no use: opening the center already marks everything seen, so
+        // the button was always disabled).
         TopAppBar(
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -201,11 +202,6 @@ fun NotificationCenterScreen(
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-            },
-            actions = {
-                TextButton(onClick = onMarkAllSeen, enabled = model.badgeCount > 0) {
-                    Text("Mark read")
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(
