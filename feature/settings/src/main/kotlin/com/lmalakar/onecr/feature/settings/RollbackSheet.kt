@@ -52,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lmalakar.onecr.core.designsystem.component.MarkdownText
 import com.lmalakar.onecr.core.designsystem.component.PillChip
@@ -455,6 +456,13 @@ fun RollbackSheet(
                         Text(
                             "Backing up your data before anything is deleted…",
                             style = MaterialTheme.typography.bodySmall,
+                            // v0.3.19: fixed line budgets on all three backup
+                            // states — the card swaps words in place instead of
+                            // resizing while the version list sits under it.
+                            minLines = 1,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -480,6 +488,10 @@ fun RollbackSheet(
                                 "automatically once the older version is back.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            minLines = 2,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -505,6 +517,10 @@ fun RollbackSheet(
                                 "data's safety. Retry it to try the backup again.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
+                            minLines = 2,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -800,10 +816,19 @@ private fun ReleaseNotesDialog(
     onClose: () -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
+    // v0.3.19: the wording follows the direction. "What's new in v…" only
+    // makes sense for a release AHEAD of the installed one — on the rollback
+    // page it read absurdly (nothing is "new" in an older build), so an
+    // older target opens as "About v…".
+    val older = !version.isNewer && !version.isCurrent
     AlertDialog(
         onDismissRequest = onClose,
         icon = { Icon(imageVector = Icons.Filled.MoreHoriz, contentDescription = null) },
-        title = { Text("What's new in v${version.version}") },
+        title = {
+            Text(
+                if (older) "About v${version.version}" else "What's new in v${version.version}",
+            )
+        },
         text = {
             Column(
                 modifier = Modifier
