@@ -4,6 +4,89 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.17] — 2026-12-08
+
+The release that finishes the rollback data promise and tunes the updater
+around what users actually see. The "Automatic — keeps your data" bridge
+way is gone (the user asked): rollback is now **Helper app (Recommended)**
+or **Manual — Downloads**, and BOTH are data-safe by construction — every
+rollback takes a full data backup first, the rollback helper becomes the
+data COURIER that brings the archive back after the reinstall, and the
+freshly installed app restores it AUTOMATICALLY and restarts into the
+user's recordings. The update page never nags a user who is already on
+the newest release, a **Do not remind me again** choice can be undone
+from Settings → Version with an **Auto Remind** toggle, the separate
+"Restore a data backup" entry is no longer needed and is removed, the
+helper's post-uninstall "App not found" stall is fixed, and the Settings
+and notification pages finally keep their scroll position like every
+other surface.
+
+### Changed
+- **Rollback ways, simplified by request** — the chooser offers exactly
+  two options now: **Helper app (Recommended)** and **Manual — Downloads
+  folder**. The bridge way ("Automatic — keeps your data") is removed
+  together with its install card and all coordinator plumbing.
+- **Every rollback backs up, and the destructive steps wait for it** —
+  the download pipeline gates the helper hand-off, the guided uninstall
+  and the manual install on the backup actually landing; a failed backup
+  STOPS the rollback with a clear message instead of risking recordings.
+- **Rollback backups restore themselves** — the SAF "Restore a data
+  backup" entry is gone from Settings → Version: it is not needed any
+  more. The restore pipeline is automatic end to end (see Added).
+
+### Added
+- **The data courier** — oneCR hands the rollback helper BOTH the old
+  APK and the fresh data backup zip through granted content URIs before
+  anything is uninstalled; the helper copies both into its own storage
+  (the one place that survives the uninstall AND stays reachable by the
+  reinstalled app — scoped storage orphans a Downloads archive created
+  before an uninstall). When the older version is running again, the
+  helper launches oneCR with the archive's content URI, and oneCR
+  restores it on its own: unpack → mark restored → delete the Downloads
+  copy best-effort → restart the process. Idempotent by a marker file —
+  a replayed push never restores twice. The MANUAL way gets the same
+  safety: oneCR silently stashes the backup in the helper too (a
+  one-screen flash, no dance), so a hand uninstall-and-reinstall still
+  ends with the automatic restore. A startup sweep catches the cases
+  where no push ever arrived (Downloads file scan on Android 8–9; an
+  own-files MediaStore probe on 10+).
+- **The update page knows when you are already current** — a non-newer
+  release can never open the update-available page again (guarded at the
+  coordinator's single write AND at the render site), the discontinued
+  probe's gap-fill only ever fills with a genuinely newer release, and
+  opening the Update oneCR page while current now says "You're on the
+  latest version (vX) — nothing newer is published".
+- **Auto Remind (Settings → Version)** — the way back from the update
+  page's "Do not remind me again": a switch that flips the same
+  per-version suppression pref, observable so it always shows the real
+  state no matter which side changed it last.
+
+### Fixed
+- **The helper's post-uninstall "App not found" stall** — the installer
+  used to fire the instant the uninstall returned, racing the package
+  manager's cleanup on several ROMs (and the DanceReceiver's re-delivery
+  could stack a second copy of the helper activity mid-race). The helper
+  activity is now `singleTask` (re-deliveries land in `onNewIntent`), the
+  installer opens after a 1.6 s settling delay through the precise
+  `ACTION_INSTALL_PACKAGE` intent carrying `EXTRA_RETURN_RESULT`, one
+  automatic retry follows a failed open, and the dance finally LEARNS the
+  installer's outcome (installed / cancelled) instead of firing blind.
+- **Scroll memory on the Settings and notification pages** — the settings
+  screen's scroll states were owned INSIDE its composition, which the
+  app shell's tab switch disposes; every return snapped to the top. All
+  three states (root, Permission center, Event log) are hoisted to the
+  shell now, next to the dashboard/About ones that already worked. The
+  notification center had its hoisted list state actively reset to the
+  top by a tab-effect that re-ran on every reopen — it now remembers the
+  tab it last scrolled and skips the reopen.
+
+### Helper v1.3
+- versionCode 4 (replaces v1.2 in place), the courier return trip, the
+  singleTask launch mode, the settled installer open with result
+  feedback, and the "tap to restore your data" fallback notification
+  whose tap carries the hand-off when background activity starts are
+  blocked.
+
 ## [0.3.16] — 2026-12-07
 
 The release that makes rollback as safe as updating. A brand-new
