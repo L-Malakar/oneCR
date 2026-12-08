@@ -45,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -228,10 +229,48 @@ fun RollbackSheet(
     filter: RollbackSheetFilter = RollbackSheetFilter.ALL,
     /** The data lifeline's progress for the uninstall-first ways. */
     backup: BackupStateUi? = null,
+    // ---- v0.3.18: the Android 8–9 storage grant ----
+    /**
+     * True when this device needs the legacy storage permission for the
+     * Downloads backup and does not have it yet (Android 8–9 only — on
+     * Android 10+ MediaStore needs no grant and this stays false).
+     */
+    needsStorageGrant: Boolean = false,
+    /** Asks Android for the storage permission (the sheet's Grant button). */
+    onRequestStorageGrant: () -> Unit = {},
+    /** True after the user denied the request — shows the App settings escape. */
+    storageGrantDenied: Boolean = false,
+    /** Opens the system's per-app settings page (the “don't ask again” escape). */
+    onOpenAppSettings: () -> Unit = {},
 ) {
     // The list loads itself the first time the sheet opens (and stays cached
     // in the coordinator afterwards — re-opening never re-fetches).
     LaunchedEffect(Unit) { onLoadVersions(false) }
+
+    // v0.3.18: the Android 8–9 storage grant. The backup zip must land in
+    // the public Downloads folder, and on Android 8–9 that write needs the
+    // storage permission REQUESTED at runtime — v0.3.17 declared the
+    // permission but never asked, so every rollback there died on
+    // "Backup failed: … (Permission denied)". The sheet asks the moment it
+    // opens (a rollback on this filter always ends destructive, so the ask
+    // is never premature); after a denial the row below stays visible with
+    // the Grant / App settings buttons, and the coordinator's backup gate
+    // keeps stopping the rollback until the grant is in.
+    var askedForStorage by rememberSaveable { mutableStateOf(false) }
+    // The "Other versions" sheet (filter ALL) can also reach an older
+    // release, but the user may just be browsing updates — there the
+    // notice row below carries the ask instead of a pop-up on open. The
+    // Settings rollback sheet (OLDER_ONLY) always ends destructive, so it
+    // asks the moment it opens.
+    LaunchedEffect(filter, needsStorageGrant) {
+        if (filter == RollbackSheetFilter.OLDER_ONLY &&
+            needsStorageGrant &&
+            !askedForStorage
+        ) {
+            askedForStorage = true
+            onRequestStorageGrant()
+        }
+    }
 
     // Two-step confirmation: the first dialog warns, the second asks again.
     var pending by remember { mutableStateOf<RollbackVersionUi?>(null) }
@@ -358,6 +397,42 @@ fun RollbackSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+
+            // v0.3.18: the Android 8–9 storage-grant row. While the legacy
+            // grant is missing, the rollback cannot write its Downloads
+            // backup — the sheet says so plainly and offers both ways back
+            // (a fresh request, and the app-settings page for a "don't ask
+            // again" denial). It sits directly above the backup state card,
+            // so a failed backup and its fix are one glance apart.
+            if (filter != RollbackSheetFilter.NEWER_ONLY && needsStorageGrant) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Before anything is deleted, your data backup is written " +
+                                "to the Downloads folder. This Android version needs " +
+                                "oneCR's storage permission for that.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onRequestStorageGrant) {
+                                Text("Grant storage access")
+                            }
+                            if (storageGrantDenied) {
+                                TextButton(onClick = onOpenAppSettings) {
+                                    Text("Open app settings")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
