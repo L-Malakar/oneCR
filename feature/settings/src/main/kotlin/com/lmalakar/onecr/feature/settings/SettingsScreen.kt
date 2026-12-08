@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +55,8 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneInTalk
@@ -96,6 +99,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lmalakar.onecr.core.designsystem.component.IconTile
 import com.lmalakar.onecr.core.designsystem.component.PillChip
@@ -419,6 +423,12 @@ private fun RootSettings(
     // credential gate both destructive actions run through before anything
     // actually happens.
     var resetStep by rememberSaveable { mutableStateOf(0) }
+
+    // v0.3.19: "Re-run startup" confirms itself before it fires — the user
+    // asked to be asked again. It is not destructive (nothing is deleted;
+    // the wizard offers Skip on a re-run), so one plain confirm dialog is
+    // the right weight — not the three-gate dance the danger zone uses.
+    var rerunStartupConfirm by rememberSaveable { mutableStateOf(false) }
     val credentialGate = rememberCredentialGate()
 
     /** Runs [action] only after the phone's own lock screen vouches for the user. */
@@ -564,10 +574,16 @@ private fun RootSettings(
                 // v0.3.1: the v0.3.0 mode picker, restyled into the modern card.
                 // Switching routes persists the choice and restarts the live
                 // health monitor on the new bridge.
+                // v0.3.19: the embedded-ADB route now also reads as OFF where
+                // the OS cannot support it — Android 10 and older have no
+                // wireless-debugging pairing API, so the row renders dimmed,
+                // says why, and ignores taps (the onboarding wizard has gated
+                // its twin since v0.3.0; the Settings card now matches).
                 ModeRow(
                     title = "Embedded ADB",
                     detail = "Wireless debugging · no extra app · Android 11+",
                     selected = selectedPrivilegeMode == "EMBEDDED_ADB",
+                    enabled = Build.VERSION.SDK_INT >= 30,
                     onClick = { onSelectPrivilegeMode("EMBEDDED_ADB") },
                 )
                 ModeRow(
@@ -585,6 +601,12 @@ private fun RootSettings(
                     health.detail,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // v0.3.19: the health line sits in a fixed four-line area —
+                    // connect/disconnect messages re-word it in place instead
+                    // of reflowing everything below the card.
+                    minLines = 1,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
                 )
 
                 when (health.action) {
@@ -617,7 +639,11 @@ private fun RootSettings(
                                 "Shell check failed: ${result?.combinedOutput.orEmpty()}"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            // v0.3.19: fixed two-line budget (ellipsis) so the
+                            // shell's reply cannot stretch the card.
+                            minLines = 1,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         TextButton(onClick = { verifyResult = null }) { Text("Re-run check") }
                     }
@@ -669,12 +695,13 @@ private fun RootSettings(
         // when the bridge needs repair; this row re-runs the wizard any
         // time — and the wizard offers Skip on a re-run, so nothing is
         // forced (first launches still walk through every step).
+        // v0.3.19: the row confirms before it opens the wizard.
         SectionHeader("Maintenance")
         SettingsLink(
             icon = Icons.Filled.RestartAlt,
             title = "Re-run startup",
             detail = "Walk through the setup wizard again — Skip stays available",
-            onClick = onRerunOnboarding,
+            onClick = { rerunStartupConfirm = true },
         )
 
         SectionHeader("Coming next")
@@ -752,6 +779,11 @@ private fun RootSettings(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        // v0.3.19: one two-line area for both states — flipping
+                        // the toggle swaps words, not the card's height.
+                        minLines = 1,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Switch(checked = autoRemindEnabled, onCheckedChange = onAutoRemindChange)
@@ -811,6 +843,34 @@ private fun RootSettings(
             onRequestStorageGrant = onRequestStorageGrant,
             storageGrantDenied = storageGrantDenied,
             onOpenAppSettings = onOpenAppSettings,
+        )
+    }
+
+    // v0.3.19: the "Re-run startup" confirmation — a re-run replays the
+    // wizard over live settings, so the dialog says what that means and
+    // what it never does (delete anything) before the wizard opens.
+    if (rerunStartupConfirm) {
+        AlertDialog(
+            onDismissRequest = { rerunStartupConfirm = false },
+            icon = { Icon(imageVector = Icons.Filled.RestartAlt, contentDescription = null) },
+            title = { Text("Re-run the startup wizard?") },
+            text = {
+                Text(
+                    "oneCR replays the setup steps you walked on first launch — device " +
+                        "check, privilege bridge, permissions. Nothing is deleted and you " +
+                        "can Skip at any step; only choices you actively change are " +
+                        "updated.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    rerunStartupConfirm = false
+                    onRerunOnboarding()
+                }) { Text("Re-run startup") }
+            },
+            dismissButton = {
+                TextButton(onClick = { rerunStartupConfirm = false }) { Text("Cancel") }
+            },
         )
     }
 
@@ -1005,6 +1065,18 @@ private fun RootSettings(
  * The capture diagnostics card (M3, v0.3.6): the auto-record switch, the live
  * recorder state and the audio-source probe — which privileged sources really
  * return audio on this device, i.e. the fallback chain the recorder follows.
+ *
+ * v0.3.19 — the zone now opens COLLAPSED: one "Call capture" header row with
+ * a chevron (the user asked: the two toggles must not sit wide open on page
+ * load). Tapping the header expands the zone and reveals the toggles, the
+ * arming flow and the probe inside; tapping again folds it back. The
+ * expansion is remembered across recompositions (not process death — a
+ * settings page rebuilds folded).
+ *
+ * Same release, the layout-stability pass: every dynamic text in the card
+ * carries a fixed line budget with ellipsis (status 1–2 lines, VoIP status
+ * exactly 2, probe result 3), so state changes replace words inside a
+ * constant area instead of reflowing the whole Settings page.
  */
 @Composable
 private fun CaptureCard(
@@ -1022,6 +1094,9 @@ private fun CaptureCard(
     val probeScope = rememberCoroutineScope()
     var probeResult by remember { mutableStateOf<CaptureCapability?>(null) }
     var probing by remember { mutableStateOf(false) }
+
+    // v0.3.19: folded at open — "Call capture ›" only, toggles hidden inside.
+    var expanded by rememberSaveable { mutableStateOf(false) }
 
     // v0.3.9 — the M3 diagnostics completion: a live input-level meter fed by
     // the recording engine's pump loop (RMS of the stream, ~10 updates/s).
@@ -1064,9 +1139,16 @@ private fun CaptureCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // v0.3.19: the header is the toggle — the whole row expands and
+            // folds the zone, with the chevron mirroring the state (› folded,
+            // ⌄ expanded). The status line under the title stays visible in
+            // both states: a collapsed card still says whether it records.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
             ) {
                 val recording = recorderState is RecordingEngine.UiState.Recording
                 IconTile(
@@ -1099,11 +1181,32 @@ private fun CaptureCard(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        // v0.3.19: the status lives in a fixed 1–2-line area —
+                        // a long failure message can never stretch the row.
+                        minLines = 1,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Icon(
+                    imageVector = if (expanded) {
+                        Icons.Filled.KeyboardArrowDown
+                    } else {
+                        Icons.Filled.KeyboardArrowRight
+                    },
+                    contentDescription = if (expanded) {
+                        "Collapse call capture"
+                    } else {
+                        "Expand call capture"
+                    },
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            // v0.3.19: the toggles, arming flow, live meter and probe live
+            // INSIDE the zone — rendered only while it is expanded.
+            if (expanded) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
             // Live input level (v0.3.9): only meaningful while a session runs.
             if (recorderState is RecordingEngine.UiState.Recording) {
@@ -1197,6 +1300,11 @@ private fun CaptureCard(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        // v0.3.19: both states share one two-line area — arming
+                        // swaps the words without moving anything around it.
+                        minLines = 2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Switch(checked = voipCaptureEnabled, onCheckedChange = onVoipCaptureChange)
@@ -1265,9 +1373,15 @@ private fun CaptureCard(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                    // v0.3.19: the probe report is capped at three lines so a
+                    // chatty device cannot push the page around.
+                    minLines = 1,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 TextButton(onClick = { probeResult = null }) { Text("Re-run probe") }
             }
+            } // v0.3.19: end of the expanded capture zone — folded shows header only
         }
     }
 }
@@ -1400,10 +1514,16 @@ private fun SettingsLink(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
+                // v0.3.19: the detail sits in a fixed two-line area with
+                // ellipsis — a state change re-words it without ever
+                // stretching the row and shifting the page below.
                 Text(
                     detail,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    minLines = 1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Icon(
@@ -1456,10 +1576,14 @@ private fun DangerLink(
                     fontWeight = FontWeight.SemiBold,
                     color = error,
                 )
+                // v0.3.19: fixed two-line budget, like SettingsLink above.
                 Text(
                     detail,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    minLines = 1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Icon(
@@ -1501,10 +1625,14 @@ private fun FutureCard(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
+                // v0.3.19: fixed two-line budget, like the rest of the page.
                 Text(
                     detail,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    minLines = 1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             PillChip(milestone)
@@ -1516,6 +1644,10 @@ private fun FutureCard(
  * One privilege route in the Settings mode picker (v0.3.0, restyled v0.3.1).
  * A radio row inside the Privilege bridge card — tapping it switches the live
  * bridge and restarts the health monitor on the new route.
+ *
+ * v0.3.19: an OS-unsupported route renders dull (dimmed, with the reason
+ * appended to its detail) and ignores taps — same contract as the
+ * onboarding wizard's ModeOption.
  */
 @Composable
 private fun ModeRow(
@@ -1523,17 +1655,19 @@ private fun ModeRow(
     detail: String,
     selected: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        RadioButton(selected = selected, onClick = onClick)
+        RadioButton(selected = selected, onClick = onClick, enabled = enabled)
         Column {
             Text(
                 title,
@@ -1541,7 +1675,7 @@ private fun ModeRow(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                detail,
+                detail + if (!enabled) " — unavailable on this Android version" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
