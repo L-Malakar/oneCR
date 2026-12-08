@@ -107,19 +107,9 @@ data class RollbackProgressUi(
 enum class RollbackBlockReasonUi { DOWNGRADE, SIGNATURE }
 
 /**
- * v0.3.16: mirrors :app's BridgeInstallState — the BRIDGE way's
- * `pm install -r -d` step, tracked for the sheet's card.
- */
-sealed interface BridgeInstallUi {
-    data object Idle : BridgeInstallUi
-    data object Installing : BridgeInstallUi
-    data object Done : BridgeInstallUi
-    data class Failed(val message: String) : BridgeInstallUi
-}
-
-/**
  * v0.3.16: mirrors RollbackDataBackup.BackupState — the data lifeline that
- * archives everything into Downloads before an uninstall-first rollback.
+ * archives everything into Downloads before ANY rollback way (v0.3.17: the
+ * destructive steps wait for it to land, and a failure stops the rollback).
  */
 sealed interface BackupStateUi {
     data object Idle : BackupStateUi
@@ -144,10 +134,11 @@ enum class RollbackSheetFilter { ALL, NEWER_ONLY, OLDER_ONLY }
  * direct flow (no chooser, no uninstall needed).
  *
  * v0.3.14: DIRECT is gone — the raw install of an older APK can only fail
- * (Android's "App not installed"), so the sheet stops offering it. Two
- * testable ways remain: the helper app and the manual Downloads route.
+ * (Android's "App not installed"), so the sheet stops offering it.
+ * v0.3.17: the BRIDGE way is gone too (the user asked) — the HELPER way is
+ * the Recommended route, and both remaining ways take the data backup first.
  */
-enum class RollbackMethodUi { BRIDGE, HELPER, MANUAL }
+enum class RollbackMethodUi { HELPER, MANUAL }
 
 /**
  * A rollback Android will refuse in place (older versionCode, or a different
@@ -194,19 +185,21 @@ data class RollbackBlockedUi(
  * the forced uninstall verifies the phone's main user through the device
  * credential gate before Android is asked anything.
  *
- * v0.3.16 completes the data story and the way list:
+ * v0.3.16 gave every uninstall-first way a data backup; v0.3.17 completes
+ * that story the way the user asked:
  *
- *  - a new **Automatic — keeps your data** way runs `pm install -r -d`
- *    through the privilege bridge: an in-place downgrade, exactly like an
- *    update, with every byte of app data left where it is. It is the
- *    recommended choice whenever the bridge answers;
- *  - the two uninstall-first ways (helper, manual) now take a **data
- *    backup** first — oneCR archives its recordings, settings and logs into
- *    Downloads before anything destructive can run, and the sheet shows the
- *    archive's name so the user knows where it landed;
- *  - the final confirmation of an OLDER target runs the device credential
- *    gate — the phone's own lock screen verifies the user BEFORE the way
- *    chooser even opens, not just before the uninstall;
+ *  - the **Automatic — keeps your data** bridge way is REMOVED: the chooser
+ *    offers exactly two ways, **Helper app (Recommended)** and **Manual —
+ *    Downloads folder**;
+ *  - EVERY way takes a **data backup** before anything is deleted, and the
+ *    destructive steps now WAIT for the backup to land — a failed backup
+ *    stops the rollback instead of risking recordings;
+ *  - the helper is the data COURIER: it carries the backup back into the
+ *    reinstalled app, which restores it automatically and restarts — a
+ *    rollback can no longer cost the user their data;
+ *  - the final confirmation of an OLDER target still runs the device
+ *    credential gate — the phone's own lock screen verifies the user BEFORE
+ *    the way chooser even opens;
  *  - the [filter] slices the catalog: NEWER_ONLY renders the update page's
  *    twin (every row "Update"), OLDER_ONLY the rollback page (every row
  *    "Roll back"), ALL the full catalog for "Other versions".
@@ -230,13 +223,9 @@ fun RollbackSheet(
     onOpenDownloads: () -> Unit,
     onUseHelperInstead: () -> Unit,
     onDismiss: () -> Unit,
-    // ---- v0.3.16 ----
+    // ---- v0.3.16 / v0.3.17 ----
     /** Which slice of the catalog this sheet renders (update / rollback / all). */
     filter: RollbackSheetFilter = RollbackSheetFilter.ALL,
-    /** The privilege bridge could run the automatic in-place downgrade. */
-    bridgeAvailable: Boolean = false,
-    /** The BRIDGE way's install step, tracked when that way was picked. */
-    bridgeInstall: BridgeInstallUi? = null,
     /** The data lifeline's progress for the uninstall-first ways. */
     backup: BackupStateUi? = null,
 ) {
@@ -250,11 +239,9 @@ fun RollbackSheet(
 
     // v0.3.13: the way-chooser state — only for targets Android refuses.
     var choosingMethod by remember { mutableStateOf<RollbackVersionUi?>(null) }
-    // v0.3.16: the chooser starts on the recommended way — the bridge when
-    // it answers, the helper otherwise.
-    var chosenMethod by remember(bridgeAvailable) {
-        mutableStateOf(if (bridgeAvailable) RollbackMethodUi.BRIDGE else RollbackMethodUi.HELPER)
-    }
+    // v0.3.17: the helper is THE recommended way (the bridge is gone) — the
+    // chooser starts on it.
+    var chosenMethod by remember { mutableStateOf(RollbackMethodUi.HELPER) }
 
     // v0.3.12: the release whose notes the More button opened.
     var notesFor by remember { mutableStateOf<RollbackVersionUi?>(null) }
@@ -317,7 +304,6 @@ fun RollbackSheet(
         RollbackMethodChooserDialog(
             version = target,
             currentVersion = currentVersion,
-            bridgeAvailable = bridgeAvailable,
             selected = chosenMethod,
             onSelect = { chosenMethod = it },
             onCancel = { choosingMethod = null },
@@ -375,10 +361,10 @@ fun RollbackSheet(
                 }
             }
 
-            // v0.3.16: the data lifeline's progress — only ever started for
-            // older targets (the bridge way never deletes anything, so it
-            // never needs one). The line rides above the version list so it
-            // stays visible no matter which card is showing.
+            // v0.3.16/17: the data lifeline's progress — every rollback way
+            // runs it, and nothing destructive starts before it lands. The
+            // line rides above the version list so it stays visible no matter
+            // which card is showing.
             when (val b = backup) {
                 BackupStateUi.Creating -> Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -392,7 +378,7 @@ fun RollbackSheet(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Text(
-                            "Backing up your data to Downloads…",
+                            "Backing up your data before anything is deleted…",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -415,8 +401,8 @@ fun RollbackSheet(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            "Data backup saved: $b.fileName (in Downloads) — restore it any " +
-                                "time from Settings → Version.",
+                            "Data backup saved: $b.fileName (in Downloads) — it restores " +
+                                "automatically once the older version is back.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
@@ -440,7 +426,8 @@ fun RollbackSheet(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            "Backup failed: ${b.message} — the rollback can still continue.",
+                            "Backup failed: ${b.message} — the rollback is stopped for your " +
+                                "data's safety. Retry it to try the backup again.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
@@ -471,7 +458,6 @@ fun RollbackSheet(
                     progress = progress,
                     method = method,
                     helperInstalled = helperInstalled,
-                    bridgeInstall = bridgeInstall,
                     onRetry = onRetryDownload,
                     onOpenInstaller = onOpenInstaller,
                     onInstallHelper = onInstallHelper,
@@ -566,7 +552,8 @@ private fun VersionList(
         Text(
             text = when (filter) {
                 RollbackSheetFilter.NEWER_ONLY ->
-                    "No newer releases — you are on the newest published version."
+                    "You're on the latest version (v$currentVersion) — nothing newer " +
+                        "is published, so there is nothing to update."
                 RollbackSheetFilter.OLDER_ONLY ->
                     "No older releases — every published version is at least as new as yours."
                 RollbackSheetFilter.ALL ->
@@ -775,7 +762,6 @@ private fun RollbackProgressCard(
     progress: RollbackProgressUi,
     method: RollbackMethodUi?,
     helperInstalled: Boolean,
-    bridgeInstall: BridgeInstallUi?,
     onRetry: () -> Unit,
     onOpenInstaller: () -> Unit,
     onInstallHelper: () -> Unit,
@@ -783,20 +769,6 @@ private fun RollbackProgressCard(
     onUseHelperInstead: () -> Unit,
 ) {
     val pct = progress.totalBytes?.let { if (it > 0) progress.bytes.toFloat() / it else null }
-    // v0.3.16: once the BRIDGE way owns the rollback, its install card takes
-    // over the moment the download is done — the shell is the last mile.
-    if (method == RollbackMethodUi.BRIDGE && bridgeInstall != null && bridgeInstall != BridgeInstallUi.Idle) {
-        BridgeInstallCard(
-            state = bridgeInstall,
-            version = progress.version.orEmpty(),
-            downloading = progress.running,
-            pct = pct,
-            bytes = progress.bytes,
-            totalBytes = progress.totalBytes,
-            onUseHelperInstead = onUseHelperInstead,
-        )
-        return
-    }
     when {
         progress.running -> Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -1001,128 +973,6 @@ private fun RollbackProgressCard(
 }
 
 /**
- * v0.3.16: the BRIDGE way's install card. The shell is running
- * `pm install -r -d` — an in-place downgrade with the data untouched — and
- * Android restarts oneCR by itself when the replace lands. A failure keeps
- * every option open: the same APK can still go the helper or manual route.
- */
-@Composable
-private fun BridgeInstallCard(
-    state: BridgeInstallUi,
-    version: String,
-    downloading: Boolean,
-    pct: Float?,
-    bytes: Long,
-    totalBytes: Long?,
-    onUseHelperInstead: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = when (state) {
-            BridgeInstallUi.Done -> MaterialTheme.colorScheme.primaryContainer
-            is BridgeInstallUi.Failed -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-            else -> MaterialTheme.colorScheme.surfaceVariant
-        },
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            when (state) {
-                BridgeInstallUi.Idle -> Unit
-
-                BridgeInstallUi.Installing -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(modifier = Modifier.size(10.dp))
-                        Text(
-                            if (downloading) "Downloading v$version…" else "Installing v$version in place…",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                    if (downloading) {
-                        LinearProgressIndicator(progress = { pct ?: 0f }, modifier = Modifier.fillMaxWidth())
-                        Text(
-                            if (totalBytes != null && totalBytes > 0) {
-                                "$bytes / $totalBytes kB"
-                            } else {
-                                "$bytes kB"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        "The privilege bridge installs the older version OVER this one — no " +
-                            "uninstall happens and every recording, setting and log stays " +
-                            "exactly where it is. oneCR restarts by itself when it lands.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                BridgeInstallUi.Done -> {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            "v$version installed — oneCR is restarting",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                    Text(
-                        "The downgrade replaced the app in place: all your data is untouched, " +
-                            "exactly like an update — just in the other direction.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-
-                is BridgeInstallUi.Failed -> {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ErrorOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            "The bridge could not install it — ${state.message}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                    }
-                    Text(
-                        "Nothing was changed — the current build and its data are still in place. " +
-                            "The downloaded APK is waiting in Downloads; you can still use the " +
-                            "helper way (its data backup is taken automatically).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                    )
-                    Button(onClick = onUseHelperInstead, modifier = Modifier.fillMaxWidth()) {
-                        Text("Use the helper instead")
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
  * v0.3.12: the guided card for a rollback Android refuses in place. v0.3.11
  * handed the APK to the installer regardless and left the user on the
  * system's bare "App not installed" dialog with nothing but a Done button.
@@ -1244,47 +1094,36 @@ private fun RollbackBlockedCard(
 private fun RollbackMethodChooserDialog(
     version: RollbackVersionUi,
     currentVersion: String,
-    bridgeAvailable: Boolean,
     selected: RollbackMethodUi,
     onSelect: (RollbackMethodUi) -> Unit,
     onCancel: () -> Unit,
     onContinue: () -> Unit,
 ) {
-    // v0.3.16: three ways. The bridge is offered FIRST and labeled the
-    // recommendation whenever the shell answers — it is the only route that
-    // keeps every byte of data with no uninstall, no helper and no backup
-    // math. The helper and manual routes remain for phones without a bridge.
+    // v0.3.17: two ways — the user asked the bridge ("Automatic — keeps your
+    // data") gone. The HELPER way is the RECOMMENDED route: it is the most
+    // automatic one AND the only one that brings the data backup back into
+    // the reinstalled app on its own. EVERY way takes the data backup before
+    // anything is deleted.
     val options = buildList {
-        if (bridgeAvailable) {
-            add(
-                Triple(
-                    RollbackMethodUi.BRIDGE,
-                    "Automatic — keeps your data (recommended)",
-                    "Runs through the privilege bridge you set up in onboarding. The older " +
-                        "version is installed over this one IN PLACE — like an update, just " +
-                        "backwards. No uninstall, no helper: every recording, setting and " +
-                        "log stays untouched.",
-                ),
-            )
-        }
         add(
             Triple(
                 RollbackMethodUi.HELPER,
-                "Helper app (automatic, uninstalls first)",
+                "Helper app (Recommended)",
                 "A tiny companion app is installed first (bundled — no download). It saves " +
-                    "the APK, uninstalls oneCR, opens the v${version.version} installer by " +
-                    "itself and deletes itself afterwards. oneCR backs your data up to " +
-                    "Downloads before anything is deleted.",
+                    "the APK AND your data backup, uninstalls oneCR, opens the " +
+                    "v${version.version} installer by itself and hands your data back when " +
+                    "the older version is in — the backup restores automatically.",
             ),
         )
         add(
             Triple(
                 RollbackMethodUi.MANUAL,
                 "Manual — Downloads folder",
-                "The v${version.version} APK stays in your Downloads and a data backup is " +
-                    "written next to it. oneCR offers the uninstall right here; afterwards " +
-                    "you tap the oneCR-v${version.version}.apk notification or the file in " +
-                    "Downloads to install.",
+                "The v${version.version} APK stays in your Downloads and a full data backup " +
+                    "is written next to it. oneCR offers the uninstall right here; " +
+                    "afterwards you tap the oneCR-v${version.version}.apk notification or " +
+                    "the file in Downloads to install. The backup restores automatically " +
+                    "once the older version is running.",
             ),
         )
     }
@@ -1369,17 +1208,16 @@ private fun RollbackWarningDialog(
                         "Rolling back re-introduces bugs fixed since then. Anything written " +
                             "by newer versions — settings, logs, recordings — may not survive.",
                     )
-                    // v0.3.16: the price now depends on the way. The bridge
-                    // downgrades in place (data untouched, update semantics);
-                    // the uninstall-first routes take a full data backup into
-                    // Downloads before anything is deleted, and the archive
-                    // can be restored from any newer build's Version page.
+                    // v0.3.17: one contract for every way — a full data
+                    // backup is taken BEFORE anything is deleted, and the
+                    // helper carries it back into the reinstalled app for
+                    // the automatic restore.
                     Text(
-                        "You will pick HOW in the next step. The bridge way installs the older " +
-                            "version over this one in place — your data stays. The helper and " +
-                            "manual ways uninstall oneCR first (Android refuses an older " +
-                            "versionCode otherwise); before anything is deleted, oneCR saves a " +
-                            "complete data backup into your Downloads folder.",
+                        "You will pick HOW in the next step. Both ways uninstall oneCR first " +
+                            "(Android refuses an older versionCode otherwise) — and BOTH take " +
+                            "a complete data backup BEFORE anything is deleted. When the " +
+                            "older version is running again, oneCR finds the backup and " +
+                            "restores everything automatically.",
                     )
                 } else {
                     Text("v${version.version} is newer than your v$currentVersion.")
