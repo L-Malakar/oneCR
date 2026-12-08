@@ -3,9 +3,15 @@ package com.lmalakar.onecr.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -209,6 +215,26 @@ fun OneCRApp(container: AppContainer) {
     val discontinued by container.updateCoordinator.discontinued.collectAsState()
     val discontinuedUpdateVisible by container.updateCoordinator.discontinuedUpdateVisible.collectAsState()
     var showVersionsSheet by rememberSaveable { mutableStateOf(false) }
+
+    // v0.3.18: the legacy storage grant (Android 8–9). The rollback's data
+    // backup zip needs a runtime WRITE grant to land in the public Downloads
+    // folder — v0.3.17 declared the permission but never asked for it, which
+    // made every rollback on Android 8–9 die on "Backup failed: … (Permission
+    // denied)" and stop. The rollback sheet asks on open and keeps an
+    // actionable row until the grant lands; the tick invalidates the derived
+    // state the moment the system dialog answers.
+    var storageGrantTick by remember { mutableIntStateOf(0) }
+    var storageGrantDenied by remember { mutableStateOf(false) }
+    val storageGrantLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        storageGrantDenied = !granted
+        storageGrantTick++
+    }
+    val needsLegacyStorageGrant = remember(storageGrantTick) {
+        Build.VERSION.SDK_INT < 29 &&
+            !RollbackDataBackup.legacyStorageGranted(context)
+    }
 
     // Mapped onto the feature module's plain UI models — :feature:settings
     // cannot see the coordinator types (no reverse :app dependency).
@@ -574,6 +600,28 @@ fun OneCRApp(container: AppContainer) {
                             container.updateCoordinator.setRemindersSuppressed(!remind)
                         },
                         currentVersion = container.appInfo.versionName,
+                        // v0.3.18: the Version section's update row goes dull
+                        // and unclickable while no newer release is known.
+                        updateAvailableVersion = updateInfo?.versionName,
+                        // v0.3.18: the Android 8–9 storage grant the rollback
+                        // backup needs — the sheet surfaces it until it lands.
+                        needsStorageGrant = needsLegacyStorageGrant,
+                        onRequestStorageGrant = {
+                            storageGrantLauncher.launch(
+                                android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                            )
+                        },
+                        storageGrantDenied = storageGrantDenied,
+                        onOpenAppSettings = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null),
+                                    ),
+                                )
+                            }
+                        },
                         modifier = Modifier.padding(innerPadding),
                         // v0.3.17: the shell-owned scroll states (item 7).
                         rootScrollState = settingsRootScroll,
@@ -629,7 +677,6 @@ fun OneCRApp(container: AppContainer) {
                     PrivilegeAction.NONE -> Unit
                 }
             },
-            onMarkAllSeen = { container.notificationCenter.markAllSeen() },
             onBack = { showNotificationCenter = false },
             modifier = Modifier.fillMaxSize(),
         )
@@ -788,6 +835,26 @@ fun OneCRApp(container: AppContainer) {
             onUseHelperInstead = container.updateCoordinator::switchToHelperRoute,
             onDismiss = { showVersionsSheet = false },
             backup = backupUi,
+            // v0.3.18: the Android 8–9 storage grant — the same lift the
+            // Settings sheet gets, for rollbacks started from the update
+            // page's "Other versions".
+            needsStorageGrant = needsLegacyStorageGrant,
+            onRequestStorageGrant = {
+                storageGrantLauncher.launch(
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                )
+            },
+            storageGrantDenied = storageGrantDenied,
+            onOpenAppSettings = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        ),
+                    )
+                }
+            },
         )
     }
 }
