@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -55,6 +56,14 @@ import java.util.zip.ZipOutputStream
  * (no permission needed under scoped storage); API 26–28 writes the file
  * directly, which needs the legacy WRITE_EXTERNAL_STORAGE grant (declared
  * maxSdkVersion 28).
+ *
+ * v0.3.19 fix — the "no current ZIP entry" rollback failure: the Downloads
+ * archive is a PLAIN BYTE COPY of the staging zip. v0.3.18 piped those raw
+ * bytes through a fresh ZipOutputStream WITHOUT opening an entry first, and
+ * ZipOutputStream.write() with no open entry throws exactly
+ * "java.util.zip.ZipException: no current ZIP entry" — so every backup on
+ * every Android version failed and the rollback stopped. An OutputStream
+ * sink is all the copy ever needed: the staging file IS the archive.
  */
 object RollbackDataBackup {
 
@@ -106,10 +115,13 @@ object RollbackDataBackup {
                 val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
                 val name = "$BACKUP_PREFIX-v${currentVersion.replace('.', '.')}-$stamp.zip"
                 val staging = stagingFile(context)
-                if (staging.exists() && staging.length() > 0L) {
+                if (staging.exists() && staging.length() > 0L && isReadableZipArchive(staging)) {
                     // A staging copy from an earlier attempt this session is
                     // reused as the courier payload; the Downloads archive is
-                    // still (re)written with the fresh name.
+                    // still (re)written with the fresh name. v0.3.19: the
+                    // reuse is gated on a real, openable archive — a staging
+                    // file truncated by an earlier failed run is rebuilt, not
+                    // propagated.
                     writeArchiveFrom(context, staging, name)
                 } else {
                     staging.parentFile?.mkdirs()
@@ -118,11 +130,23 @@ object RollbackDataBackup {
                         zipAll(zip, collectSources(context))
                     }
                     if (staging.length() == 0L) error("nothing to back up — the app has no data yet")
+                    check(isReadableZipArchive(staging)) { "the backup archive did not close cleanly — retry the rollback" }
                     writeArchiveFrom(context, staging, name)
                 }
                 name
             }
         }
+
+    /**
+     * v0.3.19: opens the file's central directory before it is trusted as a
+     * courier payload or copied to Downloads. A zero-entry, truncated or
+     * otherwise broken archive reports false and is rebuilt above instead of
+     * shipping a backup nobody can restore.
+     */
+    private fun isReadableZipArchive(file: File): Boolean =
+        runCatching {
+            java.util.zip.ZipFile(file).use { zip -> zip.size() > 0 }
+        }.getOrDefault(false)
 
     /** Where the private staging copy lives (and the FileProvider serves it). */
     fun stagingFile(context: Context): File {
@@ -131,15 +155,20 @@ object RollbackDataBackup {
         return File(updates, STAGING_NAME)
     }
 
-    /** Writes the Downloads archive by streaming an already-built zip. */
+    /**
+     * Writes the Downloads archive as a plain byte copy of the already-built
+     * staging zip (v0.3.19 — see the class doc: re-wrapping the raw bytes in
+     * a ZipOutputStream threw "no current ZIP entry"). No re-zip, no entry
+     * bookkeeping: identical bytes, and the copy is also faster.
+     */
     private fun writeArchiveFrom(context: Context, staging: File, name: String) {
         if (Build.VERSION.SDK_INT >= 29) {
-            writeViaMediaStore(context, name) { zip ->
-                staging.inputStream().use { it.copyTo(zip, BUFFER) }
+            writeViaMediaStore(context, name) { out ->
+                staging.inputStream().use { it.copyTo(out, BUFFER) }
             }
         } else {
-            writeLegacyFile(name) { zip ->
-                staging.inputStream().use { it.copyTo(zip, BUFFER) }
+            writeLegacyFile(name) { out ->
+                staging.inputStream().use { it.copyTo(out, BUFFER) }
             }
         }
     }
@@ -266,7 +295,7 @@ object RollbackDataBackup {
     private inline fun writeViaMediaStore(
         context: Context,
         name: String,
-        body: (ZipOutputStream) -> Unit,
+        body: (OutputStream) -> Unit,
     ) {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -279,7 +308,7 @@ object RollbackDataBackup {
             ?: error("Downloads rejected the backup")
         try {
             resolver.openOutputStream(uri)?.use { raw ->
-                ZipOutputStream(raw.buffered()).use(body)
+                body(raw.buffered())
             } ?: error("cannot write to Downloads")
             val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)
@@ -292,7 +321,7 @@ object RollbackDataBackup {
     @Suppress("DEPRECATION")
     private inline fun writeLegacyFile(
         name: String,
-        body: (ZipOutputStream) -> Unit,
+        body: (OutputStream) -> Unit,
     ) {
         val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         if (!downloads.isDirectory && !downloads.mkdirs()) {
@@ -300,7 +329,7 @@ object RollbackDataBackup {
         }
         val target = File(downloads, name)
         try {
-            ZipOutputStream(target.outputStream().buffered()).use(body)
+            target.outputStream().buffered().use(body)
         } catch (t: Throwable) {
             runCatching { target.delete() }
             throw t
