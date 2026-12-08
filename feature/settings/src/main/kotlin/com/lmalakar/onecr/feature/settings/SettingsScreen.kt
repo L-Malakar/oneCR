@@ -90,6 +90,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -204,6 +205,13 @@ fun SettingsScreen(
     autoRemindEnabled: Boolean,
     onAutoRemindChange: (Boolean) -> Unit,
     currentVersion: String,
+    // v0.3.18: the Version section's update availability + the Android 8–9
+    // storage grant — forwarded to the root page verbatim.
+    updateAvailableVersion: String?,
+    needsStorageGrant: Boolean,
+    onRequestStorageGrant: () -> Unit,
+    storageGrantDenied: Boolean = false,
+    onOpenAppSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
     // v0.3.17 (the user's scroll-memory fix): the scroll states are OWNED BY
     // THE APP SHELL — OneCRApp keeps them alive across its tab switches
@@ -290,6 +298,11 @@ fun SettingsScreen(
                 onAutoRemindChange = onAutoRemindChange,
                 rollbackBackup = rollbackBackup,
                 currentVersion = currentVersion,
+                updateAvailableVersion = updateAvailableVersion,
+                needsStorageGrant = needsStorageGrant,
+                onRequestStorageGrant = onRequestStorageGrant,
+                storageGrantDenied = storageGrantDenied,
+                onOpenAppSettings = onOpenAppSettings,
                 scrollState = rootScrollState,
                 modifier = modifier,
             )
@@ -369,6 +382,18 @@ private fun RootSettings(
     onAutoRemindChange: (Boolean) -> Unit,
     rollbackBackup: BackupStateUi?,
     currentVersion: String,
+    // v0.3.18: the Version section knows whether an update exists — the
+    // "Update oneCR" row goes dull and unclickable while none is known
+    // (null = the coordinator has no newer release at hand).
+    updateAvailableVersion: String?,
+    // v0.3.18: the Android 8–9 storage grant the rollback backup needs —
+    // surfaced by the rollback sheet (notice row + Grant button) until it
+    // is in; v0.3.17 declared the permission but never asked for it, which
+    // made every rollback on Android 8–9 stop with "Permission denied".
+    needsStorageGrant: Boolean,
+    onRequestStorageGrant: () -> Unit,
+    storageGrantDenied: Boolean = false,
+    onOpenAppSettings: () -> Unit = {},
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
 ) {
@@ -639,6 +664,19 @@ private fun RootSettings(
             onClick = onOpenEventLog,
         )
 
+        // v0.3.18: the user asked for an always-reachable way back into the
+        // startup wizard. The privilege card's "Re-run setup" only appears
+        // when the bridge needs repair; this row re-runs the wizard any
+        // time — and the wizard offers Skip on a re-run, so nothing is
+        // forced (first launches still walk through every step).
+        SectionHeader("Maintenance")
+        SettingsLink(
+            icon = Icons.Filled.RestartAlt,
+            title = "Re-run startup",
+            detail = "Walk through the setup wizard again — Skip stays available",
+            onClick = onRerunOnboarding,
+        )
+
         SectionHeader("Coming next")
         FutureCard(
             icon = Icons.Filled.PlayArrow,
@@ -668,10 +706,19 @@ private fun RootSettings(
         // and an **Auto Remind** toggle joins the section as the way back
         // from the update page's "Do not remind me again" checkbox.
         SectionHeader("Version")
+        // v0.3.18: dull and unclickable while no newer release is known —
+        // opening the update page just to read "nothing newer is published"
+        // is a dead end. About → "Check for updates" still runs a real
+        // check and lights this row again the moment one lands.
         SettingsLink(
             icon = Icons.Filled.RocketLaunch,
             title = "Update oneCR",
-            detail = "Newer releases · current v$currentVersion",
+            detail = if (updateAvailableVersion != null) {
+                "v$updateAvailableVersion is ready to install"
+            } else {
+                "No updates found · current v$currentVersion"
+            },
+            enabled = updateAvailableVersion != null,
             onClick = { versionSheetFilter = RollbackSheetFilter.NEWER_ONLY },
         )
         SettingsLink(
@@ -758,6 +805,12 @@ private fun RootSettings(
             onDismiss = { versionSheetFilter = null },
             filter = versionSheetFilter ?: RollbackSheetFilter.ALL,
             backup = rollbackBackup,
+            // v0.3.18: the Android 8–9 storage grant — the sheet asks on
+            // open and keeps an actionable row until the grant is in.
+            needsStorageGrant = needsStorageGrant,
+            onRequestStorageGrant = onRequestStorageGrant,
+            storageGrantDenied = storageGrantDenied,
+            onOpenAppSettings = onOpenAppSettings,
         )
     }
 
@@ -1322,11 +1375,15 @@ private fun SettingsLink(
     title: String,
     detail: String,
     onClick: () -> Unit,
+    // v0.3.18: the no-update state — the row renders dimmed and ignores
+    // taps ("Update oneCR" is the only caller that uses this today).
+    enabled: Boolean = true,
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
