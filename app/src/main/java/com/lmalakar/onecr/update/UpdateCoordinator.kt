@@ -15,7 +15,6 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.lmalakar.onecr.MainActivity
-import com.lmalakar.onecr.privilege.api.ShellCommandResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,28 +87,19 @@ enum class RollbackBlockReason {
  * the downgrade block is real. Two ways remained: the helper app and the
  * manual Downloads route.
  *
- * v0.3.16: BRIDGE joins as the recommended way whenever the privilege bridge
- * (embedded ADB / Shizuku) is healthy. The shell user is allowed the `-d`
- * downgrade flag, so `pm install -r -d` REPLACES the app in place — no
- * uninstall anywhere, and Android keeps every byte of app data by itself,
- * exactly like an update does.
+ * v0.3.17: BRIDGE is gone — the user asked for a two-way rollback. The
+ * helper is the Recommended way, EVERY rollback way takes a data backup
+ * first, and the helper carries that backup back into the reinstalled app.
  */
 enum class RollbackMethod {
 
     /**
-     * v0.3.16: the privilege bridge runs `pm install -r -d` against the APK
-     * staged in the public Downloads folder — an in-place downgrade with the
-     * data left untouched. Needs a connected shell bridge (Android 11+
-     * wireless debugging or Shizuku); the chooser only offers it when the
-     * bridge answers.
-     */
-    BRIDGE,
-
-    /**
      * The bundled oneCR Rollback Helper app does the dance: oneCR hands it
-     * the downloaded APK, the helper copies it into its own storage, waits
-     * for the user's uninstall confirmation, then — still alive — opens the
-     * installer for the old version by itself. The most automatic route.
+     * the downloaded APK and the data backup, the helper copies both into
+     * its own storage, waits for the user's uninstall confirmation, then —
+     * still alive — opens the installer for the old version by itself and
+     * finally hands the data backup back for the automatic restore. The
+     * RECOMMENDED route.
      */
     HELPER,
 
@@ -133,21 +123,6 @@ data class RollbackBlocked(
     /** True when the APK landed in the public Downloads folder. */
     val apkInDownloads: Boolean,
 )
-
-/**
- * v0.3.16: the BRIDGE way's install step. After the APK lands in Downloads,
- * the shell bridge runs `pm install -r -d` — the sheet's card tracks the
- * shell through here. Done means Android accepted the downgrade in place;
- * the system kills and restarts oneCR momentarily with the data untouched.
- */
-sealed interface BridgeInstallState {
-    data object Idle : BridgeInstallState
-    data object Installing : BridgeInstallState
-
-    /** The old version is installed — oneCR restarts on it by itself. */
-    data object Done : BridgeInstallState
-    data class Failed(val message: String) : BridgeInstallState
-}
 
 /**
  * v0.3.11: state of the rollback catalog — the list of published releases
@@ -191,12 +166,6 @@ class UpdateCoordinator(
     private val scope: CoroutineScope,
     private val currentVersion: String,
     private val fetch: suspend (url: String) -> String? = ::httpGet,
-    /**
-     * v0.3.16: the shell bridge as a lambda (evaluated per call so a mode
-     * switch mid-session is always seen live). Null or a disconnected bridge
-     * simply keeps the BRIDGE rollback way out of the chooser.
-     */
-    private val runPrivilegedShell: (suspend (String) -> ShellCommandResult)? = null,
 ) {
 
     private val _available = MutableStateFlow<UpdateInfo?>(null)
@@ -257,19 +226,16 @@ class UpdateCoordinator(
     private val _helperInstalled = MutableStateFlow(false)
     val helperInstalled: StateFlow<Boolean> = _helperInstalled.asStateFlow()
 
-    // ---- v0.3.16: the bridge way + the data lifeline ----------------------
-
-    private val _bridgeInstall = MutableStateFlow<BridgeInstallState>(BridgeInstallState.Idle)
-    /** The BRIDGE way's `pm install -r -d` step, tracked for the sheet's card. */
-    val bridgeInstall: StateFlow<BridgeInstallState> = _bridgeInstall.asStateFlow()
+    // ---- v0.3.16/17: the data lifeline --------------------------------------
 
     private val _backupState = MutableStateFlow<RollbackDataBackup.BackupState>(
         RollbackDataBackup.BackupState.Idle,
     )
     /**
-     * v0.3.16: the data lifeline — for the uninstall-first ways (helper,
-     * manual) oneCR archives its data into Downloads before anything is
-     * deleted. The BRIDGE way skips it (nothing is deleted at all).
+     * v0.3.17: the data lifeline — EVERY rollback way archives the app's
+     * data BEFORE anything is deleted, and the destructive steps are gated
+     * on the backup actually landing ([awaitRollbackBackup]). A failed
+     * backup STOPS the rollback instead of risking the user's data.
      */
     val backupState: StateFlow<RollbackDataBackup.BackupState> = _backupState.asStateFlow()
 
@@ -308,6 +274,17 @@ class UpdateCoordinator(
     val remindersSuppressed: Boolean
         get() = prefs.getBoolean(KEY_SUPPRESS, false)
 
+    /**
+     * v0.3.17: the same suppression as observable state — the Settings
+     * "Auto Remind" toggle reads THIS (a plain getter read during
+     * composition would go stale the moment the update page's checkbox
+     * changed the pref).
+     */
+    private val _remindersSuppressedState =
+        MutableStateFlow(prefs.getBoolean(KEY_SUPPRESS, false))
+    val remindersSuppressedState: StateFlow<Boolean> =
+        _remindersSuppressedState.asStateFlow()
+
     /** Re-reads the grant state; called on resume and after the request. */
     fun refreshInstallGrant() {
         _canInstall.value = runCatching { appContext.packageManager.canRequestPackageInstalls() }
@@ -331,6 +308,7 @@ class UpdateCoordinator(
                 .putString(KEY_VERSION, currentVersion)
                 .apply()
         }
+        _remindersSuppressedState.value = prefs.getBoolean(KEY_SUPPRESS, false)
     }
 
     /** True after the user tapped Update but lacked the install grant. */
@@ -376,6 +354,17 @@ class UpdateCoordinator(
     }
 
     private fun onUpdateFound(info: UpdateInfo) {
+        // v0.3.17: the update-available page NEVER opens for a version the
+        // user already has. The checker only emits Available for strictly
+        // newer releases, but the discontinued probe's gap-fill (and any
+        // future caller) could hand a stale or equal target here — the page
+        // would then announce an "update" to the running build. Guarded at
+        // the single write: a non-newer info clears the slot and stays quiet.
+        if (!GithubReleases.isNewer(currentVersion, info.versionName)) {
+            _available.value = null
+            _pageVisible.value = false
+            return
+        }
         _available.value = info
         // v0.3.14: a suppressed reminder announces nothing — no page raise,
         // no notification. The page stays reachable from About → "open the
@@ -480,6 +469,7 @@ class UpdateCoordinator(
     fun onLaterPressed(dontRemindAgain: Boolean) {
         if (dontRemindAgain) {
             prefs.edit().putBoolean(KEY_SUPPRESS, true).apply()
+            _remindersSuppressedState.value = true
             dismissForSession()
             return
         }
@@ -531,6 +521,22 @@ class UpdateCoordinator(
     }
 
     /**
+     * v0.3.17: the Settings → Version "Auto Remind" toggle. Ticking the
+     * update page's "Do not remind me again" writes the suppression; this
+     * is the way back — the toggle writes the SAME pref, scoped to the
+     * installed version like the checkbox always was. Turning it on clears
+     * the suppression immediately, so the next launch check announces
+     * updates again.
+     */
+    fun setRemindersSuppressed(suppressed: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_SUPPRESS, suppressed)
+            .putString(KEY_VERSION, currentVersion)
+            .apply()
+        _remindersSuppressedState.value = suppressed
+    }
+
+    /**
      * v0.3.14: is the installed version still published? One ladder-backed
      * fetch of the release list (the same one the rollback sheet uses).
      * Fail-open by design: an empty or unreachable list answers `true` — a
@@ -541,8 +547,14 @@ class UpdateCoordinator(
         val releases = (fetchAllReleases() as? RollbackCatalog.Loaded)?.releases
         if (releases.isNullOrEmpty()) return true
         // The Update choice needs a target even when the launch check itself
-        // failed: the newest surviving release fills the gap.
-        if (_available.value == null) _available.value = releases.firstOrNull()
+        // failed — but only a genuinely NEWER one. v0.3.17: filling the slot
+        // with whatever release is newest could put the CURRENT (or an older)
+        // version on the update page; a non-newer target is simply not set.
+        if (_available.value == null) {
+            releases.firstOrNull()
+                ?.takeIf { GithubReleases.isNewer(currentVersion, it.versionName) }
+                ?.let { _available.value = it }
+        }
         return releases.any { it.versionName == currentVersion }
     }
 
@@ -654,8 +666,7 @@ class UpdateCoordinator(
         _rollbackMethod.value = null
         rollbackDmId = null
         awaitingHelperInstall = false
-        // v0.3.16: the bridge way and the backup lifeline ride along.
-        _bridgeInstall.value = BridgeInstallState.Idle
+        // v0.3.16: the backup lifeline rides along.
         _backupState.value = RollbackDataBackup.BackupState.Idle
     }
 
@@ -728,26 +739,25 @@ class UpdateCoordinator(
                 // the APK sits in filesDir, which the uninstall deletes. The
                 // helper way still works from here — the hand-off grant is
                 // valid while oneCR is alive to serve the URI. Manual keeps
-                // the v0.3.12 pre-flight. v0.3.16: the bridge way stages the
-                // file into public Downloads first (shell cannot read
-                // filesDir), and the uninstall-first ways take the data
-                // backup before anything destructive can happen.
-                when (_rollbackMethod.value) {
-                    RollbackMethod.BRIDGE -> startBridgeRollbackInstall(info, staged = false)
-                    RollbackMethod.HELPER -> {
-                        ensureRollbackBackup(info)
-                        handOffToHelper()
-                    }
-                    else -> {
-                        ensureRollbackBackup(info)
-                        val block = rollbackInstallBlock(target, info, apkInDownloads = false)
-                        if (block != null) {
-                            _rollbackBlocked.value = block
-                        } else {
-                            launchInstaller()
+                // the v0.3.12 pre-flight. v0.3.17: EVERY way takes the data
+                // backup first — and the destructive steps wait for it to
+                // actually land; a failed backup stops the rollback.
+                awaitRollbackBackupThen(
+                    onReady = {
+                        when (_rollbackMethod.value) {
+                            RollbackMethod.HELPER -> handOffToHelper()
+                            else -> {
+                                val block = rollbackInstallBlock(target, info, apkInDownloads = false)
+                                if (block != null) {
+                                    _rollbackBlocked.value = block
+                                } else {
+                                    courierDataBackupToHelper()
+                                    launchInstaller()
+                                }
+                            }
                         }
-                    }
-                }
+                    },
+                )
             } else {
                 launchInstaller()
             }
@@ -896,183 +906,80 @@ class UpdateCoordinator(
     }
 
     // ------------------------------------------------------------------
-    // v0.3.16 — the bridge way, the data lifeline and the safer uninstall
+    // v0.3.17 — the data lifeline and the safer uninstall
     // ------------------------------------------------------------------
-
-    /**
-     * The chooser shows the BRIDGE way only when a shell bridge could exist
-     * at all. A per-call probe inside [startBridgeRollbackInstall] catches a
-     * bridge that died between the chooser and the install.
-     */
-    val bridgeAvailable: Boolean get() = runPrivilegedShell != null
 
     /** True when installing [info] means replacing a NEWER build — an uninstall-first rollback. */
     private fun isOlderTarget(info: UpdateInfo): Boolean =
         info.versionName != currentVersion && !GithubReleases.isNewer(currentVersion, info.versionName)
 
     /**
-     * The rollback data lifeline: archive everything oneCR stores into the
-     * public Downloads folder BEFORE an uninstall can delete it. Only the
-     * uninstall-first ways (helper, manual) need it — the bridge downgrades
-     * in place and Android keeps the data by itself. Failures surface in
-     * [backupState] and never block the flow: the destructive step stays
-     * user-confirmed and the user can still copy things out by hand.
+     * The rollback data lifeline, v0.3.17 shape: archive everything oneCR
+     * stores into the public Downloads folder AND the private staging copy
+     * the helper couriers — BEFORE anything destructive can happen. Every
+     * rollback way runs through here; the destructive steps wait for the
+     * backup to land via [awaitRollbackBackupThen]. When the backup FAILS
+     * the rollback STOPS (the sheet shows the red failure card): the user
+     * asked for a rollback that can never cost their recordings, so a
+     * backup-less rollback no longer proceeds.
      */
-    private fun ensureRollbackBackup(info: UpdateInfo) {
-        if (!isOlderTarget(info)) return
-        when (_backupState.value) {
-            is RollbackDataBackup.BackupState.Creating,
-            is RollbackDataBackup.BackupState.Done,
-            -> return
-            else -> Unit
-        }
-        _backupState.value = RollbackDataBackup.BackupState.Creating
-        scope.launch {
-            val result = RollbackDataBackup.createBackup(appContext, currentVersion)
-            _backupState.value = result.fold(
-                onSuccess = { RollbackDataBackup.BackupState.Done(it) },
-                onFailure = {
-                    RollbackDataBackup.BackupState.Failed(
-                        it.message ?: "backup failed",
-                    )
-                },
-            )
-        }
-    }
-
-    /**
-     * The BRIDGE way, end to end. [staged] marks the APK already sitting in
-     * the public Downloads folder (the system DownloadManager path); the
-     * legacy in-app fallback instead copies it out of filesDir first — the
-     * shell user cannot read oneCR's private storage, Downloads it can.
-     *
-     * The install command is the whole trick: `pm install -r -d` runs as
-     * UID 2000 through the bridge, and `-d` is the one flag Android reserves
-     * for exactly this — an in-place DOWNGRADE that replaces the APK while
-     * keeping the data directory, i.e. rollback with update semantics.
-     */
-    private fun startBridgeRollbackInstall(info: UpdateInfo, staged: Boolean) {
-        if (runPrivilegedShell == null) {
-            _bridgeInstall.value = BridgeInstallState.Failed("no privilege bridge is configured")
+    private fun awaitRollbackBackupThen(onReady: suspend () -> Unit) {
+        val target = _rollbackTarget.value
+        if (target == null || !isOlderTarget(target)) {
+            // A forward/same-version install deletes nothing — no backup gate.
+            scope.launch { onReady() }
             return
         }
-        _bridgeInstall.value = BridgeInstallState.Installing
-        scope.launch {
-            val path = if (staged) {
-                val apk = publicRollbackApk(info)
-                if (!apk.exists() || apk.length() == 0L) {
-                    _bridgeInstall.value = BridgeInstallState.Failed("the downloaded APK went missing")
-                    return@launch
-                }
-                "/storage/emulated/0/Download/${apk.name}"
-            } else {
-                stageApkForShell(info)
+        when (_backupState.value) {
+            is RollbackDataBackup.BackupState.Done -> {
+                scope.launch { onReady() }
+                return
             }
-            if (path == null) {
-                _bridgeInstall.value = BridgeInstallState.Failed("could not stage the APK for the bridge")
-                return@launch
-            }
-            val result = runPrivilegedShell("pm install -r -d \"$path\"")
-            val output = result.combinedOutput.trim()
-            if (result.ok && output.contains("Success")) {
-                _bridgeInstall.value = BridgeInstallState.Done
-                // Android kills and restarts the process the moment the
-                // replace lands; the sheet shows the good news until then.
-            } else {
-                _bridgeInstall.value = BridgeInstallState.Failed(
-                    output.lineSequence().firstOrNull { it.isNotBlank() }
-                        ?.take(180) ?: "the bridge could not install the APK",
-                )
-            }
+            is RollbackDataBackup.BackupState.Creating -> Unit
+            else -> _backupState.value = RollbackDataBackup.BackupState.Creating
         }
-    }
-
-    /**
-     * Copies the in-app-fallback APK (filesDir) into public Downloads so the
-     * shell bridge can read it. Returns the /storage path, or null when the
-     * copy cannot be made (scoped-storage refusal, DownloadManager missing).
-     */
-    private suspend fun stageApkForShell(info: UpdateInfo): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val source = File(updateDir(), "oneCR-v${info.versionName}.apk")
-            if (!source.exists() || source.length() == 0L) return@runCatching null
-            val name = "oneCR-v${info.versionName}.apk"
-            if (Build.VERSION.SDK_INT >= 29) {
-                val values = android.content.ContentValues().apply {
-                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
-                    put(
-                        android.provider.MediaStore.Downloads.MIME_TYPE,
-                        "application/vnd.android.package-archive",
-                    )
-                    put(
-                        android.provider.MediaStore.Downloads.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS,
-                    )
-                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val resolver = appContext.contentResolver
-                val uri = resolver.insert(
-                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    values,
-                ) ?: return@runCatching null
-                try {
-                    resolver.openOutputStream(uri)?.use { out ->
-                        source.inputStream().use { it.copyTo(out, 64 * 1024) }
-                    } ?: return@runCatching null
-                    val done = android.content.ContentValues().apply {
-                        put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
-                    }
-                    resolver.update(uri, done, null, null)
-                } catch (t: Throwable) {
-                    runCatching { resolver.delete(uri, null, null) }
-                    throw t
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                val downloads = Environment.getExternalStoragePublicDirectory(
-                    Environment.DIRECTORY_DOWNLOADS,
-                )
-                if (!downloads.isDirectory && !downloads.mkdirs()) return@runCatching null
-                File(downloads, name).outputStream().use { out ->
-                    source.inputStream().use { it.copyTo(out, 64 * 1024) }
-                }
-            }
-            "/storage/emulated/0/Download/$name"
-        }.getOrNull()
-    }
-
-    /**
-     * v0.3.16: the rollback sheet's "Uninstall & continue" now guarantees the
-     * data backup happened (or honestly failed) BEFORE the destructive step
-     * opens — the Danger-zone uninstaller keeps its wipe-everything contract
-     * and stays on [uninstallCurrentVersion] untouched.
-     */
-    fun uninstallForRollback() {
         scope.launch {
+            while (_backupState.value is RollbackDataBackup.BackupState.Creating) {
+                delay(150)
+            }
             when (_backupState.value) {
-                is RollbackDataBackup.BackupState.Creating -> {
-                    // The backup is mid-flight — let it land first. It was
-                    // started by the same flow that led here.
-                    while (_backupState.value is RollbackDataBackup.BackupState.Creating) {
-                        kotlinx.coroutines.delay(200)
-                    }
+                is RollbackDataBackup.BackupState.Done -> onReady()
+                is RollbackDataBackup.BackupState.Failed -> {
+                    // Stop the rollback: without the backup the uninstall
+                    // would delete recordings with no recovery path.
+                    _download.value = DownloadState.Failed(
+                        "the data backup failed, so the rollback stopped for your " +
+                            "data's safety. Retry the rollback to try the backup again.",
+                    )
                 }
-                RollbackDataBackup.BackupState.Idle -> ensureRollbackBackupNow()
                 else -> Unit
             }
-            uninstallCurrentVersion()
+        }
+        if (_backupState.value is RollbackDataBackup.BackupState.Creating) {
+            scope.launch {
+                val result = RollbackDataBackup.createBackup(appContext, currentVersion)
+                _backupState.value = result.fold(
+                    onSuccess = { RollbackDataBackup.BackupState.Done(it) },
+                    onFailure = {
+                        RollbackDataBackup.BackupState.Failed(
+                            it.message ?: "backup failed",
+                        )
+                    },
+                )
+            }
         }
     }
 
-    /** The blocking twin of [ensureRollbackBackup] for the uninstall gate. */
-    private suspend fun ensureRollbackBackupNow() {
-        if (_rollbackTarget.value == null) return
-        _backupState.value = RollbackDataBackup.BackupState.Creating
-        val result = RollbackDataBackup.createBackup(appContext, currentVersion)
-        _backupState.value = result.fold(
-            onSuccess = { RollbackDataBackup.BackupState.Done(it) },
-            onFailure = { RollbackDataBackup.BackupState.Failed(it.message ?: "backup failed") },
-        )
+    /**
+     * The rollback sheet's "Uninstall & continue" (the blocked card's guided
+     * uninstall). v0.3.17: it guarantees the data backup LANDED before the
+     * destructive dialog opens — a failed backup keeps the phone's data
+     * intact and surfaces the failure instead. The Danger-zone uninstaller
+     * keeps its wipe-everything contract and stays on
+     * [uninstallCurrentVersion] untouched.
+     */
+    fun uninstallForRollback() {
+        awaitRollbackBackupThen(onReady = { uninstallCurrentVersion() })
     }
 
     // ------------------------------------------------------------------
@@ -1086,12 +993,15 @@ class UpdateCoordinator(
     }.getOrDefault(false)
 
     /**
-     * The helper way, step by step. When the helper is missing, its bundled
-     * APK is offered to the installer first (the user taps Install; the next
-     * resume hands off automatically). When it is present, the APK URI rides
-     * to the helper with a read grant — valid right now, while oneCR is
-     * alive to serve it — and the helper copies the APK into its own storage
-     * before anything is uninstalled.
+     * The helper way, step by step (v0.3.17: the RECOMMENDED way, and the
+     * data courier rides along). When the helper is missing, its bundled APK
+     * is offered to the installer first (the user taps Install; the next
+     * resume hands off automatically). When it is present, BOTH the rollback
+     * APK and the data backup zip ride to the helper with read grants —
+     * valid right now, while oneCR is alive to serve them — and the helper
+     * copies both into its own storage before anything is uninstalled. The
+     * data backup comes back to the reinstalled oneCR when the dance lands:
+     * the automatic, no-data-lost rollback.
      */
     fun handOffToHelper() {
         val target = _rollbackTarget.value ?: return
@@ -1099,23 +1009,65 @@ class UpdateCoordinator(
             installHelperNow()
             return
         }
+        // The backup gate already ran (awaitRollbackBackupThen); if it
+        // failed, the destructive hand-off must not happen either.
+        if (_backupState.value !is RollbackDataBackup.BackupState.Done &&
+            isOlderTarget(target)
+        ) {
+            _download.value = DownloadState.Failed(
+                "the data backup failed, so the rollback stopped for your data's " +
+                    "safety. Retry the rollback to try the backup again.",
+            )
+            return
+        }
         val uri = rollbackApkUri()
         if (uri == null) {
             _download.value = DownloadState.Failed("rollback APK unavailable for the helper")
             return
         }
+        val dataUri = runCatching {
+            RollbackDataBackup.stagingUri(appContext)
+        }.getOrNull()?.takeIf { RollbackDataBackup.stagingFile(appContext).length() > 0L }
         val ok = runCatching {
-            appContext.startActivity(
-                Intent()
-                    .setClassName(HELPER_PACKAGE, "$HELPER_PACKAGE.MainActivity")
-                    .putExtra(HELPER_EXTRA_VERSION, target.versionName)
-                    .putExtra(HELPER_EXTRA_APK_URI, uri.toString())
-                    .setClipDataAndGrant(uri)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
+            val intent = Intent()
+                .setClassName(HELPER_PACKAGE, "$HELPER_PACKAGE.MainActivity")
+                .putExtra(HELPER_EXTRA_VERSION, target.versionName)
+                .putExtra(HELPER_EXTRA_APK_URI, uri.toString())
+                .setClipDataAndGrant(uri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (dataUri != null) {
+                intent.putExtra(HELPER_EXTRA_DATA_URI, dataUri.toString())
+                // The grant must cover the zip too — a second ClipData item.
+                intent.clipData?.addItem(ClipData.Item(dataUri))
+            }
+            appContext.startActivity(intent)
         }.isSuccess
         if (!ok) {
             _download.value = DownloadState.Failed("could not open the rollback helper")
+        }
+    }
+
+    /**
+     * v0.3.17: the MANUAL way's courier hand-off — the data backup zip is
+     * stashed inside the helper too (a one-screen flash: the helper copies
+     * the zip and closes itself), so the user's manual uninstall-and-reinstall
+     * still ends with the automatic restore. Best effort: when the helper is
+     * not installed, the Downloads archive remains the visible lifeline.
+     */
+    private fun courierDataBackupToHelper() {
+        if (!isHelperInstalled()) return
+        val staging = RollbackDataBackup.stagingFile(appContext)
+        if (!staging.exists() || staging.length() == 0L) return
+        val dataUri = runCatching { RollbackDataBackup.stagingUri(appContext) }.getOrNull() ?: return
+        runCatching {
+            appContext.startActivity(
+                Intent()
+                    .setClassName(HELPER_PACKAGE, "$HELPER_PACKAGE.MainActivity")
+                    .putExtra(HELPER_EXTRA_DATA_URI, dataUri.toString())
+                    .putExtra(HELPER_EXTRA_COURIER_ONLY, true)
+                    .setClipDataAndGrant(dataUri)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
         }
     }
 
@@ -1261,33 +1213,33 @@ class UpdateCoordinator(
             val apk = publicRollbackApk(info)
             if (apk.exists() && apk.length() > 0L) {
                 _download.value = DownloadState.Done(apk.absolutePath)
-                when (_rollbackMethod.value) {
-                    // v0.3.16: the bridge runs the in-place downgrade itself —
-                    // no uninstall, no helper, data untouched.
-                    RollbackMethod.BRIDGE -> startBridgeRollbackInstall(info, staged = true)
+                // v0.3.17: EVERY way backs up first, and nothing destructive
+                // happens until the backup has actually landed.
+                awaitRollbackBackupThen(
+                    onReady = {
+                        when (_rollbackMethod.value) {
+                            // The helper owns the whole dance from here — APK
+                            // AND data backup ride to it, and it brings the
+                            // data back when the rollback lands.
+                            RollbackMethod.HELPER -> handOffToHelper()
 
-                    // The helper owns the whole dance from here — but the data
-                    // backup rides along first (v0.3.16): the archive lands in
-                    // Downloads while oneCR is still alive to write it.
-                    RollbackMethod.HELPER -> {
-                        ensureRollbackBackup(info)
-                        handOffToHelper()
-                    }
-
-                    // Manual (and the no-choice forward/same-version path):
-                    // pre-flight, guided card when Android would refuse. A
-                    // newer target sails through — an Update picked from the
-                    // list installs in place, no uninstall needed.
-                    else -> {
-                        ensureRollbackBackup(info)
-                        val block = rollbackInstallBlock(apk, info, apkInDownloads = true)
-                        if (block != null) {
-                            _rollbackBlocked.value = block
-                        } else {
-                            launchRollbackInstaller()
+                            // Manual (and the no-choice forward/same-version
+                            // path): pre-flight, guided card when Android
+                            // would refuse. A newer target sails through — an
+                            // Update picked from the list installs in place,
+                            // no uninstall needed.
+                            else -> {
+                                val block = rollbackInstallBlock(apk, info, apkInDownloads = true)
+                                if (block != null) {
+                                    _rollbackBlocked.value = block
+                                } else {
+                                    courierDataBackupToHelper()
+                                    launchRollbackInstaller()
+                                }
+                            }
                         }
-                    }
-                }
+                    },
+                )
             } else {
                 _download.value = DownloadState.Failed("download did not complete")
             }
@@ -1487,6 +1439,11 @@ class UpdateCoordinator(
         /** oneCR → helper extras (mirrored by MainActivity's constants). */
         const val HELPER_EXTRA_VERSION = "com.lmalakar.onecr.rollbackhelper.extra.VERSION"
         const val HELPER_EXTRA_APK_URI = "com.lmalakar.onecr.rollbackhelper.extra.APK_URI"
+
+        /** v0.3.17: the data backup zip's URI + the manual way's courier flag. */
+        const val HELPER_EXTRA_DATA_URI = "com.lmalakar.onecr.rollbackhelper.extra.DATA_URI"
+        const val HELPER_EXTRA_COURIER_ONLY =
+            "com.lmalakar.onecr.rollbackhelper.extra.COURIER_ONLY"
 
         private const val APK_MIME = "application/vnd.android.package-archive"
     }
