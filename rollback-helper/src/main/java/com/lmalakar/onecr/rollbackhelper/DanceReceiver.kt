@@ -1,9 +1,5 @@
 package com.lmalakar.onecr.rollbackhelper
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -22,8 +18,12 @@ import android.content.Intent
  *    ready — tap to install") that opens the same activity: whichever path
  *    the ROM allows, the installer is one tap away.
  *  - PACKAGE_ADDED (oneCR, not a replacing install): the older version is
- *    back — the rollback landed. A notification offers the self-cleanup so
- *    the icon-less helper never lingers without asking.
+ *    back — the rollback landed. v0.3.17: the receiver now completes the
+ *    DATA COURIER's return trip itself — it tries to start oneCR with the
+ *    data backup's content URI (the new oneCR restores it on its own) and
+ *    posts a heads-up "tap to restore your data" fallback whose tap carries
+ *    the same hand-off. Afterwards it still offers the self-cleanup so the
+ *    icon-less helper never lingers without asking.
  *
  * Both act ONLY when a dance is actually running (the "apk_saved" flag the
  * activity writes once the APK is safely copied) — a plain manual uninstall
@@ -65,8 +65,35 @@ class DanceReceiver : BroadcastReceiver() {
             }
 
             Intent.ACTION_PACKAGE_ADDED -> {
-                if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+                val replacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+                if (replacing) {
+                    // v0.3.17: a silent courier replay. An UPDATE just landed
+                    // over an install whose rollback data never made it back
+                    // (the classic case: rolled back to a frozen release that
+                    // cannot restore, then updated to a build that can). The
+                    // push is idempotent on oneCR's side (its restore marker),
+                    // so this is safe to fire on every replacing install
+                    // while a courier copy exists. No notification — silence
+                    // unless the data actually moves.
+                    if (prefs.getBoolean(MainActivity.KEY_DATA_SAVED, false)) {
+                        runCatching {
+                            MainActivity.restoreIntentFor(context)?.let { context.startActivity(it) }
+                        }
+                    }
+                    return
+                }
                 prefs.edit().putString(MainActivity.KEY_STAGE, MainActivity.STAGE_DONE).apply()
+                // v0.3.17: the data courier's return trip — hand the saved
+                // data backup back to the reinstalled oneCR. Path 1 starts
+                // the app with the restore intent directly; Path 2 posts a
+                // heads-up whose tap carries the same hand-off (a read grant
+                // rides inside the PendingIntent). The restore replay in
+                // oneCR is idempotent, so whichever path wins, nothing is
+                // restored twice. The helper must stay alive while the
+                // restore reads the archive — the self-cleanup is the
+                // ACTIVITY's job with its 25 s grace, never the receiver's.
+                runCatching { MainActivity.restoreIntentFor(context)?.let { context.startActivity(it) } }
+                MainActivity.postRestoreNotification(context)
                 MainActivity.postNotification(
                     context,
                     "Rollback complete — tap to remove the helper",
