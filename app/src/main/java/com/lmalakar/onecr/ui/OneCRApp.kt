@@ -93,9 +93,7 @@ import com.lmalakar.onecr.ui.update.DiscontinuedScreen
 import com.lmalakar.onecr.ui.update.UpdateScreen
 import com.lmalakar.onecr.feature.settings.RollbackSheet
 import com.lmalakar.onecr.feature.settings.BackupStateUi
-import com.lmalakar.onecr.feature.settings.BridgeInstallUi
 import com.lmalakar.onecr.feature.settings.UpdateCheckUi
-import com.lmalakar.onecr.update.BridgeInstallState
 import com.lmalakar.onecr.update.GithubReleases
 import com.lmalakar.onecr.update.RollbackDataBackup
 import com.lmalakar.onecr.update.DownloadState
@@ -192,16 +190,9 @@ fun OneCRApp(container: AppContainer) {
     val helperInstalled by container.updateCoordinator.helperInstalled.collectAsState()
     val updateDownloadState by container.updateCoordinator.download.collectAsState()
 
-    // v0.3.16: the bridge way's install step + the data lifeline, mapped for
-    // the sheets (the feature module cannot see the coordinator types).
-    val bridgeInstallRaw by container.updateCoordinator.bridgeInstall.collectAsState()
+    // v0.3.16/17: the data lifeline, mapped for the sheets (the feature
+    // module cannot see the coordinator types).
     val backupStateRaw by container.updateCoordinator.backupState.collectAsState()
-    val bridgeInstallUi = when (val b = bridgeInstallRaw) {
-        BridgeInstallState.Idle -> BridgeInstallUi.Idle
-        BridgeInstallState.Installing -> BridgeInstallUi.Installing
-        BridgeInstallState.Done -> BridgeInstallUi.Done
-        is BridgeInstallState.Failed -> BridgeInstallUi.Failed(b.message)
-    }
     val backupUi = when (val b = backupStateRaw) {
         RollbackDataBackup.BackupState.Idle -> BackupStateUi.Idle
         RollbackDataBackup.BackupState.Creating -> BackupStateUi.Creating
@@ -213,6 +204,8 @@ fun OneCRApp(container: AppContainer) {
     // page opened FROM it — plus the "Other versions" sheet the update page
     // can now raise from anywhere (discontinued mode included).
     val laterProbe by container.updateCoordinator.laterProbe.collectAsState()
+    // v0.3.17: the "Auto Remind" toggle's live mirror of the suppression.
+    val remindersSuppressedNow by container.updateCoordinator.remindersSuppressedState.collectAsState()
     val discontinued by container.updateCoordinator.discontinued.collectAsState()
     val discontinuedUpdateVisible by container.updateCoordinator.discontinuedUpdateVisible.collectAsState()
     var showVersionsSheet by rememberSaveable { mutableStateOf(false) }
@@ -274,6 +267,15 @@ fun OneCRApp(container: AppContainer) {
     val aboutScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     val notifListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     var notifTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    // v0.3.17 (the user's scroll-memory fix): the Settings page's states join
+    // the shell-owned set. SettingsScreen used to own them internally, but its
+    // whole composition is disposed by the tab switch above and the position
+    // reset to the top on every return — the exact bug the user reported.
+    // Owned here, they survive every tab switch, sub-page jump, overlay and
+    // process death, exactly like the dashboard and About states do.
+    val settingsRootScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val settingsPermissionScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val settingsEventLogList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
     fun openTab(tab: TopLevelTab) {
         if (tab.name == selectedTabName) return
@@ -556,18 +558,27 @@ fun OneCRApp(container: AppContainer) {
                         onOpenHelperRollback = container.updateCoordinator::handOffToHelper,
                         onOpenRollbackDownloads = container.updateCoordinator::openDownloads,
                         onUseHelperForRollback = container.updateCoordinator::switchToHelperRoute,
-                        rollbackBridgeAvailable = container.updateCoordinator.bridgeAvailable,
-                        rollbackBridgeInstall = bridgeInstallUi,
                         rollbackBackup = backupUi,
                         onUninstallApp = container.updateCoordinator::uninstallCurrentVersion,
                         // v0.3.15: the Danger zone's factory reset — wipes all
                         // data and restarts the app fresh (after the dialogs
                         // and the device-credential gate).
                         onResetApp = container::resetAppData,
-                        // v0.3.16: the rollback data lifeline's restore path.
-                        onRestoreBackup = { uri -> container.restoreRollbackBackup(uri) },
+                        // v0.3.17: the Version section's Auto Remind toggle —
+                        // the same suppression pref the update page's
+                        // "Do not remind me again" writes, flipped from here
+                        // and OBSERVED (the flow makes the switch move when
+                        // the checkbox on the update page changed it too).
+                        autoRemindEnabled = !remindersSuppressedNow,
+                        onAutoRemindChange = { remind ->
+                            container.updateCoordinator.setRemindersSuppressed(!remind)
+                        },
                         currentVersion = container.appInfo.versionName,
                         modifier = Modifier.padding(innerPadding),
+                        // v0.3.17: the shell-owned scroll states (item 7).
+                        rootScrollState = settingsRootScroll,
+                        permissionScrollState = settingsPermissionScroll,
+                        eventLogListState = settingsEventLogList,
                     )
             }
         }
@@ -681,7 +692,14 @@ fun OneCRApp(container: AppContainer) {
     // checkbox starts at the persisted choice.
     val updatePageVisible by container.updateCoordinator.pageVisible.collectAsState()
     val motionUpdate = LocalMotionEnabled.current
-    updateInfo?.let { info ->
+    // v0.3.17: the update-available page renders ONLY for a genuinely newer
+    // release (the coordinator guards every write too — this is the render
+    // side of the same rule). The discontinued flow keeps its forced page:
+    // there the target is chosen by the user from the whole catalog.
+    val updateInfoNewerOnly = updateInfo?.takeIf {
+        GithubReleases.isNewer(container.appInfo.versionName, it.versionName)
+    }
+    updateInfoNewerOnly?.let { info ->
         AnimatedVisibility(
             visible = updatePageVisible || discontinuedUpdateVisible,
             enter = if (motionUpdate) {
@@ -769,8 +787,6 @@ fun OneCRApp(container: AppContainer) {
             onOpenDownloads = container.updateCoordinator::openDownloads,
             onUseHelperInstead = container.updateCoordinator::switchToHelperRoute,
             onDismiss = { showVersionsSheet = false },
-            bridgeAvailable = container.updateCoordinator.bridgeAvailable,
-            bridgeInstall = bridgeInstallUi,
             backup = backupUi,
         )
     }
@@ -805,14 +821,12 @@ private fun RollbackVersionUi.toUpdateInfo() = UpdateInfo(
 // enum and the feature module's UI enum (no reverse dependency).
 
 private fun RollbackMethod?.toUiMethod(): RollbackMethodUi? = when (this) {
-    RollbackMethod.BRIDGE -> RollbackMethodUi.BRIDGE
     RollbackMethod.HELPER -> RollbackMethodUi.HELPER
     RollbackMethod.MANUAL -> RollbackMethodUi.MANUAL
     null -> null
 }
 
 private fun RollbackMethodUi?.toCoordinatorMethod(): RollbackMethod? = when (this) {
-    RollbackMethodUi.BRIDGE -> RollbackMethod.BRIDGE
     RollbackMethodUi.HELPER -> RollbackMethod.HELPER
     RollbackMethodUi.MANUAL -> RollbackMethod.MANUAL
     null -> null
