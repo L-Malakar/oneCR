@@ -31,7 +31,6 @@ import com.lmalakar.onecr.service.detection.DetectionServiceHost
 import com.lmalakar.onecr.service.detection.LiveCallState
 import com.lmalakar.onecr.service.recorder.RecorderServiceHost
 import com.lmalakar.onecr.service.recorder.RecordingEngine
-import com.lmalakar.onecr.update.RollbackDataBackup
 import com.lmalakar.onecr.update.UpdateCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -168,18 +167,13 @@ class AppContainer(appContext: Context) {
         appContext = appContext,
         scope = appScope,
         currentVersion = appInfo.versionName,
-        runPrivilegedShell = { command -> privilegeProvider.runShellCommand(command) },
     )
 
-    // ---- v0.3.16: rollback data lifeline ----------------------------------
-
-    /**
-     * Restores a rollback backup archive (picked through SAF in Settings →
-     * Version) back into the app's private directories. The caller restarts
-     * the process afterwards so the restored preferences are actually read.
-     */
-    suspend fun restoreRollbackBackup(archiveUri: android.net.Uri): Result<Int> =
-        RollbackDataBackup.restoreBackup(appContext, archiveUri)
+    // ---- v0.3.17: rollback data lifeline ------------------------------------
+    // The restore path moved to MainActivity's automatic pipeline: the
+    // rollback helper pushes the archived data back through the launch
+    // intent and the app restores + restarts on its own — no Settings entry
+    // is needed any more (v0.3.17 removed "Restore a data backup").
 
     // ---- Appearance (v0.2.1) ----
     /** Compose-observable mirror of [AppSettingsStore.themeMode]; SYSTEM by default. */
