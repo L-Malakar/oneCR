@@ -47,6 +47,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -121,9 +125,20 @@ fun NotificationCenterScreen(
         ActivityResultContracts.RequestPermission(),
     ) { onRefreshPermissions() }
 
-    // Switching category tabs starts that category at the top; reopening the
-    // center does NOT reset anything (same tab, same scroll position).
-    LaunchedEffect(selectedTab) { listState.scrollToItem(0) }
+    // v0.3.17 (the user's scroll-memory fix): switching category tabs starts
+    // that category at the top — but REOPENING the center on the same tab
+    // must NOT. The v0.3.16 code ran this effect on every fresh composition
+    // (the overlay leaves composition when closed), so the hoisted list
+    // state survived but was immediately scrolled back to 0 on reopen — the
+    // exact "it goes to top after switching pages" bug. Remembering the tab
+    // this effect last scrolled makes reopen a no-op and tab switches keep
+    // the fresh-category behavior.
+    var lastAutoScrolledTab by rememberSaveable { mutableStateOf<NotifTab?>(null) }
+    LaunchedEffect(selectedTab) {
+        if (lastAutoScrolledTab == selectedTab) return@LaunchedEffect
+        lastAutoScrolledTab = selectedTab
+        listState.scrollToItem(0)
+    }
 
     fun perform(item: NotificationItem) {
         when (item.id) {
