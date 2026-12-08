@@ -4,6 +4,52 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.18] — 2026-12-08
+
+The release that fixes the one way v0.3.17's rollback data guarantee
+could still fail: on Android 8–9 the backup zip died on **"Backup
+failed: … (Permission denied)"** and stopped the rollback, because the
+storage permission was declared but never requested. The rollback sheet
+now asks up front, keeps an actionable row until the grant is in, and
+the failure message names the fix. Settings gains **Re-run startup**,
+**Update oneCR** goes dull when there is nothing to update, the
+notification center drops the useless **Mark read** button, and
+`docs/release-notes` keeps only the latest release's markdown.
+
+### Fixed
+- **Rollback backup permission (Android 8–9)** — the rollback sheet now
+  requests the legacy storage permission when it opens (a rollback on
+  that filter always ends destructive), keeps a notice row with
+  **Grant storage access** — and **Open app settings** after a denial —
+  visible until the grant lands, and the failed-backup message says
+  what to do instead of printing the raw EACCES line. The manifest adds
+  `READ_EXTERNAL_STORAGE` (maxSdkVersion 28) so the post-reinstall
+  restore sweep can read the archive out of Downloads. The destructive
+  steps still refuse to run without a landed backup — the safety gate
+  is unchanged, it just can no longer be hit by a missing ask.
+
+### Changed
+- **Update oneCR (Settings → Version) is dull and unclickable while no
+  newer release is known** — dimmed, tap-proof, with an honest line:
+  "vX is ready to install" when an update exists, "No updates found ·
+  current v0.3.18" when none does. About → "Check for updates" still
+  runs a real check and lights the row again the moment one lands.
+- **`docs/release-notes` keeps exactly one file** — every past release's
+  markdown is removed; the folder holds only `v0.3.18.md`, the body
+  uploaded to the GitHub release. Full history remains in CHANGELOG.md.
+
+### Added
+- **Re-run startup (Settings → Maintenance)** — an always-reachable way
+  back into the setup wizard. The privilege card's "Re-run setup" only
+  appeared when the bridge needed repair; this row re-opens the wizard
+  any time, with Skip still available (first launches remain forced
+  through every step).
+
+### Removed
+- **The notification center's "Mark read" button** — it had no use:
+  opening the center already marks everything seen, so the button was
+  permanently disabled. The top bar keeps just the title and back arrow.
+
 ## [0.3.17] — 2026-12-08
 
 The release that finishes the rollback data promise and tunes the updater
