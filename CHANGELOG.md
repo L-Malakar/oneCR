@@ -4,6 +4,69 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.19] — 2026-12-09
+
+The release that makes the rollback backup actually run clean — and
+freezes the app's layout so state changes swap words without moving the
+page. v0.3.18's backup still died on **"no current ZIP entry"** on
+every Android version (the Downloads archive was re-wrapped in a fresh
+`ZipOutputStream` with no entry open), so the rollback stopped again;
+now it is a plain byte copy, the staging zip is integrity-checked
+before it is trusted, and the whole UI gets a fixed-size pass: the
+Capture zone opens folded as **"Call capture ›"**, old-version release
+notes open as **"About v…"**, the Settings privilege bridge gates
+**Embedded ADB** by OS version, and **Re-run startup** confirms itself.
+
+### Fixed
+- **Rollback backup "no current ZIP entry"** — v0.3.18 wrote the
+  Downloads archive by streaming the finished staging zip's raw bytes
+  into a brand-new `ZipOutputStream` WITHOUT opening an entry; the very
+  first `write()` threw `ZipException: no current ZIP entry`, the backup
+  failed, and the rollback stopped "for your data's safety" on every
+  device, not just Android 8–9. The archive is now a PLAIN byte copy of
+  the staging zip (correct bytes, faster, no zip bookkeeping), so the
+  backup lands on Android 8–13+ alike and the rollback proceeds.
+- **Truncated staging copies can no longer ship** — `createBackup`
+  opens the staging zip's central directory before reusing or copying
+  it; a file truncated by an earlier failed attempt is rebuilt from
+  live data instead of propagating a broken archive to Downloads and
+  the helper courier. A freshly built archive is verified too, and a
+  verification failure names the retry instead of failing silently.
+
+### Changed
+- **Old-version release notes open as "About v…"** — the notes dialog
+  title followed the direction: "What's new in v…" only makes sense for
+  a release ahead of the installed one; the rollback page's rows now
+  read "About v0.3.x" (the notes themselves are unchanged, and the
+  update page keeps "What's new in v…").
+- **Embedded ADB is dull and unclickable where the OS can't support it
+  (Settings → Privilege bridge)** — the mode picker's embedded-ADB row
+  renders dimmed with "— unavailable on this Android version" and
+  ignores taps on Android 10 and older, exactly like the onboarding
+  wizard's picker has since v0.3.0; Shizuku stays selectable (Android
+  8+), so a device can never strand itself with no bridge route.
+- **The Capture zone opens folded** — Settings → Capture shows ONE
+  header row ("Call capture" + the live recorder status + a chevron);
+  tapping it expands the zone and reveals the Auto-record and VoIP
+  toggles, the arming button and the audio probe INSIDE; tapping again
+  folds it back. The two toggles no longer sit wide open on page load.
+- **Layout stability pass — text changes no longer move the UI** —
+  every dynamic text in the Settings page and the rollback sheet now
+  renders inside a FIXED line budget with ellipsis: the recorder
+  status (1–2 lines), the VoIP status (exactly 2), the privilege
+  health line (up to 4), the shell-check reply (2), the probe report
+  (3), the Auto Remind line, every card's detail line (2), and the
+  backup card's three states (2–4). A state change re-words the text
+  in place instead of stretching its row and reflowing the page — the
+  way a professional mobile app behaves.
+
+### Added
+- **"Re-run startup" asks again before it runs** — Settings →
+  Maintenance's row opens a plain confirmation first ("Re-run the
+  startup wizard?"), saying what a re-run replays and that nothing is
+  deleted (Skip stays available at every step). One dialog, not the
+  three-gate dance — the action is not destructive.
+
 ## [0.3.18] — 2026-12-08
 
 The release that fixes the one way v0.3.17's rollback data guarantee
