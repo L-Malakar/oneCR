@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -17,18 +18,32 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * v0.3.16 — the rollback data lifeline.
+ * v0.3.16 — the rollback data lifeline. v0.3.17 makes it fully automatic.
  *
  * An UPDATE keeps every byte of app data (Android replaces the APK in place);
- * a rollback of the helper/manual kinds must UNINSTALL first, and Android
- * deletes an app's whole private storage with it. The user asked for update-
- * like safety on rollback, so before any destructive rollback step oneCR
- * archives its own data into the PUBLIC Downloads folder — the one place
- * that survives the uninstall — as
+ * a rollback must UNINSTALL first, and Android deletes an app's whole private
+ * storage with it. So BEFORE anything destructive oneCR archives its data —
  *
- *     oneCR-data-backup-<version>-<timestamp>.zip
+ *  1. a PRIVATE STAGING COPY at files/updates/oneCR-data-backup.zip, which
+ *     rides to the rollback helper through the same FileProvider hand-off the
+ *     APK uses. The helper keeps it in its own storage — the one place that
+ *     survives oneCR's uninstall AND stays visible to the reinstalled app
+ *     (a MediaStore.Downloads archive created before an uninstall is ORPHANED
+ *     by Android on uninstall: scoped storage hides it from the fresh install,
+ *     so the helper is the courier that brings the data back);
+ *  2. the USER-VISIBLE ARCHIVE oneCR-data-backup-<version>-<timestamp>.zip in
+ *     the public Downloads folder — the lifeline a person can see, copy and
+ *     keep, even if the helper is removed mid-dance.
  *
- * with the canonical relative layout
+ * After the older version is installed again, the helper launches oneCR with
+ * the staging copy's content URI and oneCR restores it AUTOMATICALLY
+ * ([restoreBackup] + [pendingRestore] from MainActivity — the user asked for
+ * "backup first, uninstall, reinstall, find the backup, restore — so a
+ * rollback never loses user data"). A marker file in the app-specific
+ * EXTERNAL directory (deliberately outside every restored root) makes the
+ * restore idempotent: a replayed push never restores twice.
+ *
+ * Archive layout (canonical, restore-side validated):
  *
  *     databases/…        (SQLite databases, -wal/-shm included)
  *     shared_prefs/…     (every preference file)
@@ -36,18 +51,10 @@ import java.util.zip.ZipOutputStream
  *                         ADB identity — everything under filesDir except
  *                         the transient files/updates download staging)
  *
- * The same class can restore such an archive back into the app's private
- * directories (Settings → Version → Restore a data backup). That is what
- * makes the helper/manual rollback recoverable: the OLD build cannot import
- * anything (frozen GitHub releases carry no restore code), but the moment
- * the user moves forward again — to this release or newer — one tap puts
- * every recording, setting and log back where it was.
- *
- * Storage routing: API 29+ writes into MediaStore.Downloads (no permission
- * needed under scoped storage); API 26–28 writes the file directly, which
- * needs the legacy WRITE_EXTERNAL_STORAGE grant (declared maxSdkVersion 28).
- * The BRIDGE rollback never needs any of this — `pm install -r -d` downgrades
- * in place and Android keeps the data by itself.
+ * Storage routing: API 29+ writes the Downloads archive into MediaStore
+ * (no permission needed under scoped storage); API 26–28 writes the file
+ * directly, which needs the legacy WRITE_EXTERNAL_STORAGE grant (declared
+ * maxSdkVersion 28).
  */
 object RollbackDataBackup {
 
@@ -66,71 +73,125 @@ object RollbackDataBackup {
     private const val BUFFER = 64 * 1024
 
     /**
-     * Archives the app's data into Downloads. Returns the archive's file
-     * name on success (MediaStore keeps the display name even though the
-     * real file lives behind a content URI).
+     * v0.3.17: the private staging copy the helper couriers. Inside the
+     * updates dir on purpose — the archive step EXCLUDES files/updates, so
+     * a previous rollback's staging copy can never back up itself.
+     */
+    const val STAGING_NAME = "oneCR-data-backup.zip"
+
+    /**
+     * v0.3.17: the couriered archive's name as the helper stores it (the
+     * helper saves the zip under exactly this file name). Same value as
+     * [STAGING_NAME] by convention — one name, so the restore marker the
+     * push path writes matches the staging name the sweep would use.
+     */
+    const val COURIER_ARCHIVE_NAME = "oneCR-data-backup.zip"
+
+    /**
+     * v0.3.17: helper → oneCR launch-intent extras (mirrored by the helper's
+     * MainActivity constants). The URI points into the helper's own content
+     * provider with a read grant attached to the intent.
+     */
+    const val RESTORE_EXTRA_URI = "com.lmalakar.onecr.rollbackhelper.extra.RESTORE_URI"
+    const val RESTORE_EXTRA_VERSION = "com.lmalakar.onecr.rollbackhelper.extra.RESTORE_VERSION"
+
+    /**
+     * Archives the app's data: first the private staging copy (the helper's
+     * courier payload), then the user-visible Downloads archive. Returns the
+     * Downloads archive's display name on success.
      */
     suspend fun createBackup(context: Context, currentVersion: String): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
                 val name = "$BACKUP_PREFIX-v${currentVersion.replace('.', '.')}-$stamp.zip"
-                val sources = collectSources(context)
-                if (sources.isEmpty()) {
-                    error("nothing to back up — the app has no data yet")
-                }
-                if (Build.VERSION.SDK_INT >= 29) {
-                    writeViaMediaStore(context, name) { zip ->
-                        zipAll(zip, sources)
-                    }
+                val staging = stagingFile(context)
+                if (staging.exists() && staging.length() > 0L) {
+                    // A staging copy from an earlier attempt this session is
+                    // reused as the courier payload; the Downloads archive is
+                    // still (re)written with the fresh name.
+                    writeArchiveFrom(context, staging, name)
                 } else {
-                    writeLegacyFile(name) { zip ->
-                        zipAll(zip, sources)
+                    staging.parentFile?.mkdirs()
+                    staging.delete()
+                    ZipOutputStream(staging.outputStream().buffered()).use { zip ->
+                        zipAll(zip, collectSources(context))
                     }
+                    if (staging.length() == 0L) error("nothing to back up — the app has no data yet")
+                    writeArchiveFrom(context, staging, name)
                 }
                 name
             }
         }
 
+    /** Where the private staging copy lives (and the FileProvider serves it). */
+    fun stagingFile(context: Context): File {
+        val updates = File(context.filesDir, UPDATES_DIR)
+        updates.mkdirs()
+        return File(updates, STAGING_NAME)
+    }
+
+    /** Writes the Downloads archive by streaming an already-built zip. */
+    private fun writeArchiveFrom(context: Context, staging: File, name: String) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            writeViaMediaStore(context, name) { zip ->
+                staging.inputStream().use { it.copyTo(zip, BUFFER) }
+            }
+        } else {
+            writeLegacyFile(name) { zip ->
+                staging.inputStream().use { it.copyTo(zip, BUFFER) }
+            }
+        }
+    }
+
     /**
-     * Restores a backup archive (picked through SAF) into the app's private
-     * directories. Everything the archive contains is copied back; existing
-     * files with the same path are replaced. The caller restarts the process
+     * Restores a backup archive (picked through SAF, couried by the helper,
+     * or found by the startup scan) into the app's private directories.
+     * Everything the archive contains is copied back; existing files with
+     * the same path are replaced. The caller restarts the process
      * afterwards — cached SharedPreferences are only re-read on a fresh one.
      */
     suspend fun restoreBackup(context: Context, archiveUri: Uri): Result<Int> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val dataDir = File(context.applicationInfo.dataDir)
-                val databases = context.getDatabasePath("x").parentFile ?: File(dataDir, "databases")
-                val sharedPrefs = File(dataDir, "shared_prefs")
-                val filesDir = context.filesDir
-
-                var restored = 0
+                var restored: Int? = null
                 context.contentResolver.openInputStream(archiveUri)?.use { raw ->
-                    ZipInputStream(raw.buffered()).use { zip ->
-                        while (true) {
-                            val entry = zip.nextEntry ?: break
-                            if (entry.isDirectory) {
-                                zip.closeEntry()
-                                continue
-                            }
-                            val target = resolveEntry(entry.name, databases, sharedPrefs, filesDir)
-                            if (target != null) {
-                                target.parentFile?.mkdirs()
-                                target.outputStream().use { out ->
-                                    zip.copyTo(out, BUFFER)
-                                }
-                                restored++
-                            }
-                            zip.closeEntry()
-                        }
-                    }
-                } ?: error("cannot open the selected backup")
-                if (restored == 0) error("the selected file is not a oneCR data backup")
-                restored
+                    restored = restoreFromStream(context, raw)
+                }
+                val count = restored ?: error("cannot open the backup archive")
+                if (count == 0) error("the selected file is not a oneCR data backup")
+                count
             }
         }
+
+    /** The stream-level restore shared by every entry point. */
+    private fun restoreFromStream(context: Context, raw: InputStream): Int {
+        val dataDir = File(context.applicationInfo.dataDir)
+        val databases = context.getDatabasePath("x").parentFile ?: File(dataDir, "databases")
+        val sharedPrefs = File(dataDir, "shared_prefs")
+        val filesDir = context.filesDir
+
+        var restored = 0
+        ZipInputStream(raw.buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.isDirectory) {
+                    zip.closeEntry()
+                    continue
+                }
+                val target = resolveEntry(entry.name, databases, sharedPrefs, filesDir)
+                if (target != null) {
+                    target.parentFile?.mkdirs()
+                    target.outputStream().use { out ->
+                        zip.copyTo(out, BUFFER)
+                    }
+                    restored++
+                }
+                zip.closeEntry()
+            }
+        }
+        return restored
+    }
 
     /** Relative-path sanitizer: only the three canonical roots may be written. */
     private fun resolveEntry(
@@ -183,20 +244,18 @@ object RollbackDataBackup {
     }
 
     private fun zipAll(zip: ZipOutputStream, sources: List<Pair<File, String>>) {
-        zip.use { out ->
-            sources.forEach { (root, prefix) ->
-                root.walkTopDown()
-                    .filter { it.isFile }
-                    .forEach { file ->
-                        val relative = file.toRelativeString(root)
-                        if (prefix == "files" && relative.startsWith("$UPDATES_DIR/")) {
-                            return@forEach
-                        }
-                        out.putNextEntry(ZipEntry("$prefix/$relative"))
-                        file.inputStream().use { it.copyTo(out, BUFFER) }
-                        out.closeEntry()
+        sources.forEach { (root, prefix) ->
+            root.walkTopDown()
+                .filter { it.isFile }
+                .forEach { file ->
+                    val relative = file.toRelativeString(root)
+                    if (prefix == "files" && relative.startsWith("$UPDATES_DIR/")) {
+                        return@forEach
                     }
-            }
+                    zip.putNextEntry(ZipEntry("$prefix/$relative"))
+                    file.inputStream().use { it.copyTo(zip, BUFFER) }
+                    zip.closeEntry()
+                }
         }
     }
 
@@ -256,4 +315,186 @@ object RollbackDataBackup {
 
     /** Where a fresh backup shows up, for the sheet's copy. */
     const val BACKUP_LOCATION_HINT = "Downloads"
+
+    // ------------------------------------------------------------------
+    // v0.3.17 — automatic restore: startup discovery + the idempotence marker
+    // ------------------------------------------------------------------
+
+    /**
+     * A data backup the freshly installed app can actually read, waiting to
+     * be restored. [file] is set when the archive is a plain Downloads file
+     * (Android 8–9 legacy scan); [uri] is the MediaStore/fallback source.
+     */
+    data class PendingRestore(val fileName: String, val uri: Uri, val file: File?)
+
+    /**
+     * Looks for an unrestored data backup the CURRENT install can actually
+     * read. The helper-couriered copy arrives through the restore PUSH (the
+     * intent MainActivity handles) — this scan is the belt-and-suspenders
+     * sweep for the cases where no push ever came:
+     *
+     *  - Android 8–9 (legacy storage): the Downloads archive is scanned by
+     *    FILE — the same package can re-read its own public files with the
+     *    storage grant, so the manual rollback way self-heals here;
+     *  - Android 10+: an OWN-FILES MediaStore query — a freshly reinstalled
+     *    app no longer owns the pre-uninstall archive (scoped storage
+     *    orphans it), so this usually answers nothing and the courier push
+     *    is the only reliable route (best effort, never blocks startup).
+     *
+     * Returns null when there is nothing to restore (or nothing readable).
+     */
+    fun pendingRestore(context: Context): PendingRestore? {
+        // The Downloads archive — best effort, per Android version.
+        if (Build.VERSION.SDK_INT >= 29) {
+            return latestViaMediaStore(context)
+        }
+        @Suppress("DEPRECATION")
+        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val candidates = downloads?.listFiles { f -> f.isFile && f.name.startsWith(BACKUP_PREFIX) }
+            ?.sortedByDescending { it.lastModified() }
+            .orEmpty()
+        for (candidate in candidates) {
+            if (candidate.length() == 0L) continue
+            if (wasRestored(context, candidate.name)) continue
+            return PendingRestore(
+                fileName = candidate.name,
+                uri = stagingUri(context),
+                file = candidate,
+            )
+        }
+        return null
+    }
+
+    /**
+     * Restores whatever [pendingRestore] found, marks the archive restored,
+     * then deletes the Downloads copy best-effort. Returns the restored
+     * file count. (The helper's PUSHED archive restores through
+     * [restoreBackup] + [markRestored] in MainActivity — same marker, so a
+     * replayed push and a startup scan can never restore twice.)
+     */
+    suspend fun restorePending(context: Context, pending: PendingRestore): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val count = when {
+                    pending.file != null -> pending.file.inputStream().use {
+                        restoreFromStream(context, it)
+                    }
+
+                    else -> context.contentResolver.openInputStream(pending.uri)?.use {
+                        restoreFromStream(context, it)
+                    } ?: error("cannot open the backup archive")
+                }
+                if (count == 0) error("the archive is not a oneCR data backup")
+                markRestored(context, pending.fileName)
+                deleteBackupQuietly(context, pending.fileName)
+                count
+            }
+        }
+
+    // ---- the restore marker (idempotence across replayed pushes) ----
+
+    /**
+     * The marker lives in the app-specific EXTERNAL directory — the one
+     * private area that is NOT part of the archive (collectSources grabs
+     * databases/, shared_prefs/ and files/ only), so restoring can never
+     * overwrite it, and a replayed push consults a marker that the restore
+     * itself just wrote.
+     */
+    private fun markerFile(context: Context): File? =
+        context.getExternalFilesDir(null)?.let { File(it, "rollback-restore-marker.txt") }
+
+    fun wasRestored(context: Context, fileName: String): Boolean {
+        val marker = markerFile(context) ?: return false
+        if (!marker.exists()) return false
+        return marker.readLines().any { it.trim() == fileName.trim() }
+    }
+
+    fun markRestored(context: Context, fileName: String) {
+        val marker = markerFile(context) ?: return
+        runCatching {
+            marker.parentFile?.mkdirs()
+            marker.appendText(fileName.trim() + "\n")
+        }
+    }
+
+    /** Best-effort delete of a Downloads archive after a successful restore. */
+    fun deleteBackupQuietly(context: Context, fileName: String) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 29) {
+                context.contentResolver.delete(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                    arrayOf(fileName),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                val target = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    fileName,
+                )
+                target.delete()
+            }
+        }
+    }
+
+    private fun latestViaMediaStore(context: Context): PendingRestore? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        return runCatching {
+            val resolver = context.contentResolver
+            resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+                "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? AND ${MediaStore.Downloads.IS_PENDING} = 0",
+                arrayOf("$BACKUP_PREFIX%"),
+                "${MediaStore.Downloads.DATE_ADDED} DESC",
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(1) ?: continue
+                    if (wasRestored(context, name)) continue
+                    val id = cursor.getLong(0)
+                    val uri = android.content.ContentUris.withAppendedId(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        id,
+                    )
+                    return@runCatching PendingRestore(fileName = name, uri = uri, file = null)
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * The FileProvider URI for the private staging copy — the payload the
+     * rollback helper couriers. The authority matches the manifest's
+     * ${applicationId}.fileprovider.
+     */
+    fun stagingUri(context: Context): Uri =
+        androidx.core.content.FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            stagingFile(context),
+        )
+
+    /**
+     * v0.3.17: relaunches oneCR with a fresh process — the only way restored
+     * SharedPreferences are actually read, since Android caches them per
+     * process. The launch intent goes out first (new task, old task cleared),
+     * then the old process drops itself; the system brings the new one up
+     * from the intent. After a successful automatic restore this is the last
+     * step: the user re-lands inside their recordings, settings intact.
+     */
+    fun restartProcess(context: Context) {
+        runCatching {
+            val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            intent?.addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK,
+            )
+            if (intent != null) context.startActivity(intent)
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+            { Runtime.getRuntime().exit(0) },
+            300,
+        )
+    }
 }
