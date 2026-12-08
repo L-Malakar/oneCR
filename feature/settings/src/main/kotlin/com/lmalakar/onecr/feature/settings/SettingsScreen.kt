@@ -60,7 +60,6 @@ import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RocketLaunch
-import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
@@ -193,39 +192,30 @@ fun SettingsScreen(
     onOpenHelperRollback: () -> Unit,
     onOpenRollbackDownloads: () -> Unit,
     onUseHelperForRollback: () -> Unit,
-    // v0.3.16: the bridge way + the data lifeline, mapped for the sheets.
-    rollbackBridgeAvailable: Boolean,
-    rollbackBridgeInstall: BridgeInstallUi?,
+    // v0.3.16/17: the data lifeline, mapped for the sheet.
     rollbackBackup: BackupStateUi?,
     // v0.3.13: the standalone uninstaller (Danger zone section). v0.3.15
     // adds the factory-reset entry beside it.
     onUninstallApp: () -> Unit,
     // v0.3.15: erase everything and restart fresh (Danger zone section).
     onResetApp: () -> Unit,
-    // v0.3.16: restore a data backup archive (SAF uri) — suspend, runs on IO.
-    onRestoreBackup: suspend (android.net.Uri) -> Result<Int>,
+    // v0.3.17: the Version section's Auto Remind toggle — the way back from
+    // the update page's "Do not remind me again".
+    autoRemindEnabled: Boolean,
+    onAutoRemindChange: (Boolean) -> Unit,
     currentVersion: String,
     modifier: Modifier = Modifier,
+    // v0.3.17 (the user's scroll-memory fix): the scroll states are OWNED BY
+    // THE APP SHELL — OneCRApp keeps them alive across its tab switches
+    // (AnimatedContent removes this whole screen from composition when
+    // another tab shows, and a screen-owned rememberSaveable did not survive
+    // that round trip in practice). Same proven pattern as the dashboard and
+    // About scroll states.
+    rootScrollState: ScrollState,
+    permissionScrollState: ScrollState,
+    eventLogListState: androidx.compose.foundation.lazy.LazyListState,
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
-
-    // v0.2.5: the settings root keeps its scroll position. The scroll state is
-    // owned here — above the page switch — so opening the Permission center or
-    // the Event log (which replaces ROOT in composition) and coming back via
-    // back/gesture no longer snaps the list to the top; it stays exactly where
-    // the user left it. ScrollState.Saver also survives tab switches and process
-    // death.
-    val rootScrollState = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
-
-    // v0.3.16 (the user's scroll-memory request, everywhere): the sub-pages'
-    // scroll states are ALSO owned above the page switch now — scrolling the
-    // Permission center or the Event log, opening a system dialog or the
-    // notification center, coming back: every list stays exactly where the
-    // user left it, like any other app.
-    val permissionScrollState = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
-    val eventLogListState = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
-        androidx.compose.foundation.lazy.LazyListState()
-    }
 
     // System back returns from the sub-pages to the settings root instead of
     // leaving the app (v0.2.3).
@@ -296,9 +286,8 @@ fun SettingsScreen(
                 onUseHelperForRollback = onUseHelperForRollback,
                 onUninstallApp = onUninstallApp,
                 onResetApp = onResetApp,
-                onRestoreBackup = onRestoreBackup,
-                rollbackBridgeAvailable = rollbackBridgeAvailable,
-                rollbackBridgeInstall = rollbackBridgeInstall,
+                autoRemindEnabled = autoRemindEnabled,
+                onAutoRemindChange = onAutoRemindChange,
                 rollbackBackup = rollbackBackup,
                 currentVersion = currentVersion,
                 scrollState = rootScrollState,
@@ -375,12 +364,10 @@ private fun RootSettings(
     onUninstallApp: () -> Unit,
     // v0.3.15: erase everything and restart fresh (Danger zone section).
     onResetApp: () -> Unit,
-    // v0.3.16: the bridge way + the data lifeline, mapped for the sheets.
-    rollbackBridgeAvailable: Boolean,
-    rollbackBridgeInstall: BridgeInstallUi?,
+    // v0.3.17: the data lifeline + the Version section's Auto Remind toggle.
+    autoRemindEnabled: Boolean,
+    onAutoRemindChange: (Boolean) -> Unit,
     rollbackBackup: BackupStateUi?,
-    // v0.3.16: restore a data backup archive (SAF uri) — suspend, runs on IO.
-    onRestoreBackup: suspend (android.net.Uri) -> Result<Int>,
     currentVersion: String,
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
@@ -408,33 +395,6 @@ private fun RootSettings(
     // actually happens.
     var resetStep by rememberSaveable { mutableStateOf(0) }
     val credentialGate = rememberCredentialGate()
-
-    // v0.3.16: the data lifeline's restore path. The SAF picker hands the
-    // chosen zip to :app, which unpacks it into the private directories; a
-    // restart afterwards is what makes the restored preferences load.
-    val context = LocalContext.current
-    var restoreBusy by remember { mutableStateOf(false) }
-    var restoreMessage by remember { mutableStateOf<String?>(null) }
-    var restoreNeedsRestart by remember { mutableStateOf(false) }
-    val restoreScope = rememberCoroutineScope()
-    val restoreLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        restoreBusy = true
-        restoreScope.launch {
-            val result = onRestoreBackup(uri)
-            restoreBusy = false
-            result.fold(
-                onSuccess = { count ->
-                    restoreNeedsRestart = true
-                    restoreMessage =
-                        "Restored $count file(s) from the backup. Restart oneCR to load them."
-                },
-                onFailure = { restoreMessage = "Restore failed: ${it.message}" },
-            )
-        }
-    }
 
     /** Runs [action] only after the phone's own lock screen vouches for the user. */
     fun withCredentialVerification(action: () -> Unit) {
@@ -702,8 +662,11 @@ private fun RootSettings(
         //
         // v0.3.16: the user asked for a clean split — a ROLLBACK page that
         // lists only old versions and an UPDATE page (same layout) that
-        // lists only new ones. Both live here under "Version", plus the
-        // restore entry that makes the uninstall-first rollback recoverable.
+        // lists only new ones. v0.3.17: the separate "Restore a data backup"
+        // entry is GONE — rollback backups restore themselves automatically
+        // now (the helper couriers the archive back after the reinstall) —
+        // and an **Auto Remind** toggle joins the section as the way back
+        // from the update page's "Do not remind me again" checkbox.
         SectionHeader("Version")
         SettingsLink(
             icon = Icons.Filled.RocketLaunch,
@@ -714,23 +677,39 @@ private fun RootSettings(
         SettingsLink(
             icon = Icons.Filled.History,
             title = "Roll back oneCR",
-            detail = "Older releases · the bridge way keeps all your data",
+            detail = "Older releases · your data is backed up and restored automatically",
             onClick = { versionSheetFilter = RollbackSheetFilter.OLDER_ONLY },
         )
-        SettingsLink(
-            icon = Icons.Filled.SettingsBackupRestore,
-            title = "Restore a data backup",
-            detail = if (restoreBusy) {
-                "Restoring…"
-            } else {
-                "Bring recordings and settings back from a rollback backup (zip)"
-            },
-            onClick = {
-                if (!restoreBusy) {
-                    restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                IconTile(Icons.Filled.Notifications)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Auto Remind",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = if (autoRemindEnabled) {
+                            "New updates announce themselves when oneCR opens"
+                        } else {
+                            "Update reminders are off — turned off from the update page"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            },
-        )
+                Switch(checked = autoRemindEnabled, onCheckedChange = onAutoRemindChange)
+            }
+        }
 
         // v0.3.13: the danger zone — a real uninstaller. Three stages of
         // warnings (what is deleted, a reminder that nothing can be
@@ -778,8 +757,6 @@ private fun RootSettings(
             onUseHelperInstead = onUseHelperForRollback,
             onDismiss = { versionSheetFilter = null },
             filter = versionSheetFilter ?: RollbackSheetFilter.ALL,
-            bridgeAvailable = rollbackBridgeAvailable,
-            bridgeInstall = rollbackBridgeInstall,
             backup = rollbackBackup,
         )
     }
@@ -962,30 +939,6 @@ private fun RootSettings(
             },
             dismissButton = {
                 TextButton(onClick = { resetStep = 0 }) { Text("Cancel") }
-            },
-        )
-    }
-    // v0.3.16: the restore flow's result — success asks for a restart (a
-    // fresh process is what actually reads the restored preferences); a
-    // failure just reports.
-    restoreMessage?.let { message ->
-        AlertDialog(
-            onDismissRequest = { restoreMessage = null },
-            icon = {
-                Icon(imageVector = Icons.Filled.SettingsBackupRestore, contentDescription = null)
-            },
-            title = { Text(if (restoreNeedsRestart) "Restore complete" else "Restore failed") },
-            text = { Text(message) },
-            confirmButton = {
-                Button(onClick = {
-                    restoreMessage = null
-                    if (restoreNeedsRestart) restartApp(context)
-                }) {
-                    Text(if (restoreNeedsRestart) "Restart now" else "Close")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { restoreMessage = null }) { Text("Later") }
             },
         )
     }
@@ -1539,23 +1492,3 @@ private fun ModeRow(
     }
 }
 
-/**
- * v0.3.16: relaunches oneCR with a fresh process — the only way the restored
- * SharedPreferences are actually read, since Android caches them per process.
- * The launch intent goes out first (a new task, old one cleared), then the
- * old process drops itself; the system brings the new one up from the intent.
- */
-private fun restartApp(context: Context) {
-    runCatching {
-        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-        intent?.addFlags(
-            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK,
-        )
-        if (intent != null) context.startActivity(intent)
-    }
-    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-        { Runtime.getRuntime().exit(0) },
-        300,
-    )
-}
