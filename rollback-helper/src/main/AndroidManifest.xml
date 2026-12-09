@@ -32,6 +32,17 @@
         13+; the helper's activity asks for it once, when the dance starts.
     -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!--
+        v0.3.20: the data courier's SECOND LIFELINE — after the rollback
+        lands, the helper mirrors the saved backup zip into the public
+        Downloads folder. Android 10+ does that through MediaStore (no
+        permission); Android 8–9 needs the legacy write grant. Best effort:
+        when the device never granted it, the mirror is silently skipped and
+        the courier push remains the restore path.
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:label="oneCR Rollback Helper"
