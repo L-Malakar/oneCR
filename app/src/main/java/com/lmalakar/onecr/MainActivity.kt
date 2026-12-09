@@ -1,15 +1,14 @@
 package com.lmalakar.onecr
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.lmalakar.onecr.core.designsystem.motion.LocalMotionEnabled
@@ -18,6 +17,7 @@ import com.lmalakar.onecr.core.model.ThemeMode
 import com.lmalakar.onecr.service.detection.CallDetectionService
 import com.lmalakar.onecr.service.detection.DetectionContract
 import com.lmalakar.onecr.ui.OneCRApp
+import com.lmalakar.onecr.ui.restore.RollbackRestoreWizard
 import com.lmalakar.onecr.update.RollbackDataBackup
 import com.lmalakar.onecr.update.UpdateCoordinator
 import kotlinx.coroutines.Dispatchers
@@ -39,17 +39,42 @@ import kotlinx.coroutines.withContext
  * unknown apps" screen with the grant, the APK download they asked for
  * continues automatically (see UpdateCoordinator.onAppResumed).
  *
- * v0.3.17: the rollback's automatic data restore lands here. The rollback
- * helper hands the archived data back through the launcher intent's extras
- * (a granted content URI) the moment the reinstalled app first opens, and a
- * startup sweep catches the cases where no push ever arrived. Both paths run
- * the same idempotent restore: unpack the backup into the private
- * directories, mark it restored, restart into the recovered data. This is
- * the promise of v0.3.17 — a rollback never costs the user their recordings.
+ * v0.3.17: the rollback's automatic data restore landed here — the helper's
+ * push first, then a startup sweep, both silent.
+ *
+ * v0.3.22: the helper is retired and the silent restore is replaced by the
+ * RESTORE WIZARD — the visible end of the step-by-step rollback. The three
+ * sheet buttons end with "install the rollback version and load the data",
+ * and this is where that finishes: a freshly installed app that finds a
+ * waiting `oneCR-data-backup-*.zip` in Downloads no longer tries to restore
+ * behind the user's back (the sweep failed silently on every device where
+ * the fresh install lacked the Downloads read grant — the exact "the data
+ * can not load" report). Instead the wizard takes over the screen with the
+ * two remaining step buttons: 2. check the permissions, 3. install the
+ * selected rollback version and load the data from the .zip. Each runs only
+ * when the user taps it, exactly like step 1 did in the sheet.
  */
 class MainActivity : AppCompatActivity() {
 
     private var handledIntentHash: Int = 0
+
+    /**
+     * v0.3.22: the restore wizard's state. `pending != null` means a READABLE
+     * archive was found (step 3 can load it directly); `candidateName != null`
+     * means a backup EXISTS but this install cannot read it yet (a fresh
+     * install on Android 10+ without the Downloads grant) — the wizard still
+     * opens, names the file, and step 3 falls back to the SAF file picker,
+     * which needs no permission on any Android version. The name is what the
+     * "start fresh" dismissal marks, so a skipped archive never nags again.
+     */
+    private val wizardPending = mutableStateOf<RollbackDataBackup.PendingRestore?>(null)
+    private val wizardCandidateName = mutableStateOf<String?>(null)
+
+    /** A "start fresh" dismissal must survive re-probes until the next launch. */
+    private var restoreDismissed = false
+
+    /** Bumped on every resume so the wizard re-reads permission state. */
+    private val resumeTick = mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,8 +97,7 @@ class MainActivity : AppCompatActivity() {
         // Skip on recreation (rotation, dark-mode toggle): the notification
         // that started a dead activity becomes the launch intent, and a fresh
         // instance's handledIntentHash is 0 — so a CANCELLED update page would
-        // re-open itself on every recreation (v0.3.9). A restore must not
-        // replay the page; onNewIntent delivers taps while alive.
+        // re-open itself on every recreation (v0.3.9).
         handleUpdateIntent(intent, isRestore = savedInstanceState != null)
 
         setContent {
@@ -91,25 +115,32 @@ class MainActivity : AppCompatActivity() {
                 },
             ) {
                 CompositionLocalProvider(LocalMotionEnabled provides animationsEnabled) {
-                    OneCRApp(container = container)
+                    // v0.3.22: the restore wizard gates the shell — while a
+                    // rollback backup waits, the two step buttons come first.
+                    val pendingNow = wizardPending.value
+                    if (pendingNow != null || wizardCandidateName.value != null) {
+                        RollbackRestoreWizard(
+                            pending = pendingNow,
+                            candidateFileName = wizardCandidateName.value,
+                            resumeTick = resumeTick.value,
+                            onDismiss = { restoreDismissed = true },
+                        )
+                    } else {
+                        OneCRApp(container = container)
+                    }
                 }
             }
         }
 
-        // v0.3.17: the automatic data restore — the helper's push first, then
-        // the startup sweep for the pushes that never arrived. Both are
-        // idempotent (the restore marker) and cheap to probe, so running them
-        // on every open is harmless.
-        runPendingRestore(intent, isReplay = savedInstanceState != null)
+        // v0.3.22: probe for the rollback's waiting data backup — the wizard
+        // shows when one exists and was never restored or dismissed.
+        probeForPendingRestore()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // singleTask: the notification tap lands here while we are alive.
         handleUpdateIntent(intent)
-        // v0.3.17: a replayed courier push can also arrive while the app is
-        // already open (the helper's receiver fires on every later update).
-        runPendingRestore(intent, isReplay = false)
     }
 
     private fun handleUpdateIntent(intent: Intent?, isRestore: Boolean = false) {
@@ -124,93 +155,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * v0.3.17: the automatic rollback-data restore. Two triggers, one
-     * idempotent pipeline:
+     * v0.3.22: the wizard probe — replaces the v0.3.17 auto-restore. Two
+     * questions on the IO dispatcher, both cheap and idempotent:
      *
-     *  1. the HELPER'S PUSH — the reinstalled app is launched with the data
-     *     backup's content URI in the extras (the helper couriers the archive
-     *     back the moment the older version is running);
-     *  2. the STARTUP SWEEP — [RollbackDataBackup.pendingRestore] finds a
-     *     backup the fresh install can still read (the Downloads file on the
-     *     legacy-storage versions).
+     *  1. is there a backup archive the CURRENT install can READ and has not
+     *     restored yet? ([RollbackDataBackup.pendingRestore] — the wizard's
+     *     step 3 loads it with no file picker);
+     *  2. if not, does one EXIST at all? ([RollbackDataBackup
+     *     .backupCandidate] — a fresh install on Android 10+ usually cannot
+     *     read the pre-uninstall archive; the wizard's step 3 then falls back
+     *     to the SAF picker, and its NAME is what a "start fresh" dismissal
+     *     marks so it never nags again).
      *
-     * The restore unpacks the archive into the private directories, marks it
-     * restored (replayed pushes and rescans never restore twice), deletes the
-     * Downloads copy best-effort and restarts the process — a fresh process
-     * is what actually reads the restored SharedPreferences.
+     * The restore itself runs ONLY from the wizard's step-3 button — never
+     * silently. The marker file still guards every path, so a restore that
+     * already happened is never offered twice.
      */
-    private fun runPendingRestore(
-        intent: Intent?,
-        isReplay: Boolean,
-    ) {
+    private fun probeForPendingRestore() {
+        if (restoreDismissed) return
         lifecycleScope.launch {
-            // Trigger 1: the helper's courier push. Deduped by intent hash
-            // like the update-page extra — a recreated activity must not
-            // re-run a restore whose marker was not yet written.
-            val pushedUri = intent?.getStringExtra(RollbackDataBackup.RESTORE_EXTRA_URI)
-            if (pushedUri != null && !isReplay) {
-                val hash = intent.hashCode()
-                if (hash != handledRestoreHash) {
-                    handledRestoreHash = hash
-                    val pushedVersion =
-                        intent.getStringExtra(RollbackDataBackup.RESTORE_EXTRA_VERSION).orEmpty()
-                    restoreAndRestart(
-                        context = this@MainActivity,
-                        sourceName = RollbackDataBackup.COURIER_ARCHIVE_NAME +
-                            (if (pushedVersion.isNotEmpty()) " (v$pushedVersion)" else ""),
-                        restore = {
-                            RollbackDataBackup.restoreBackup(this@MainActivity, Uri.parse(pushedUri))
-                        },
-                    )
-                    return@launch
-                }
-            }
-            // Trigger 2: the startup sweep (never blocks the UI; a probe is
-            // a MediaStore query or a directory scan).
             val pending = withContext(Dispatchers.IO) {
                 RollbackDataBackup.pendingRestore(this@MainActivity)
             }
             if (pending != null) {
-                restoreAndRestart(
-                    context = this@MainActivity,
-                    sourceName = pending.fileName,
-                    restore = { RollbackDataBackup.restorePending(this@MainActivity, pending) },
-                )
+                wizardPending.value = pending
+                wizardCandidateName.value = null
+                return@launch
             }
+            val candidate = withContext(Dispatchers.IO) {
+                RollbackDataBackup.backupCandidate(this@MainActivity)
+            }
+            wizardCandidateName.value = candidate
         }
-    }
-
-    private var handledRestoreHash: Int = 0
-
-    private suspend fun restoreAndRestart(
-        context: android.content.Context,
-        sourceName: String,
-        restore: suspend () -> Result<Int>,
-    ) {
-        Toast.makeText(
-            context,
-            "Restoring your oneCR data from $sourceName…",
-            Toast.LENGTH_LONG,
-        ).show()
-        val result = restore()
-        result.fold(
-            onSuccess = { count ->
-                Toast.makeText(
-                    context,
-                    "Restored $count file(s) — restarting oneCR…",
-                    Toast.LENGTH_LONG,
-                ).show()
-                RollbackDataBackup.restartProcess(context)
-            },
-            onFailure = {
-                Toast.makeText(
-                    context,
-                    "Couldn't restore the backup automatically: ${it.message}. " +
-                        "The archive stays in your Downloads folder.",
-                    Toast.LENGTH_LONG,
-                ).show()
-            },
-        )
     }
 
     override fun onResume() {
@@ -225,10 +201,13 @@ class MainActivity : AppCompatActivity() {
         // v0.3.3: back from the "Install unknown apps" grant screen with the
         // grant in hand → the requested download continues on its own.
         container.updateCoordinator.onAppResumed()
-        // v0.3.21: the rollback sheet's way-chooser gates on fresh state —
-        // the helper's presence and the in-place bridge gate re-read on
-        // every resume (the bridge may have come up or died since).
-        container.updateCoordinator.refreshHelperInstalled()
+        // v0.3.22: the helper is retired — its check became the retired-helper
+        // cleanup card, and the in-place bridge gate re-reads on every resume.
+        container.updateCoordinator.refreshRetiredHelperInstalled()
         container.updateCoordinator.refreshInPlaceDowngrade()
+        // The wizard re-evaluates its permission step on every resume too
+        // (returning from the app-settings page with the grant in hand).
+        resumeTick.value++
+        probeForPendingRestore()
     }
 }
