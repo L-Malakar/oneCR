@@ -33,8 +33,11 @@ android {
         // already installed (versionCode must be >= installed to be accepted).
         // v1.3 fixes the post-uninstall "App not found" stall and carries the
         // data-backup courier (the zip rides back into the reinstalled app).
-        versionCode = 4
-        versionName = "1.3"
+        // v1.4 (v0.3.20): mirrors the courier zip into public Downloads after
+        // the rollback lands (the second lifeline), retries the restore push
+        // and stays alive 60 s so a large restore finishes first.
+        versionCode = 5
+        versionName = "1.4"
         resourceConfigurations += listOf("en")
     }
 
