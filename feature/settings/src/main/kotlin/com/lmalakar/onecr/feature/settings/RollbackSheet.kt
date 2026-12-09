@@ -196,8 +196,17 @@ enum class RollbackSheetFilter { ALL, NEWER_ONLY, OLDER_ONLY }
  * version") is the case no uninstall-first way can ever cover (a build
  * without restore code has no reader for the zip), and the in-place shell
  * downgrade needs no restore at all: nothing is uninstalled, nothing moves.
+ *
+ * v0.3.22: the HELPER way is RETIRED — its automation kept failing on real
+ * devices, and the user asked for the opposite: explicit control. MANUAL
+ * grows up into STEP_BY_STEP, the helper's replacement: three numbered
+ * steps, each with its own button, tapped one after one — 1. delete the
+ * version already installed, 2. check the permissions, 3. install the
+ * selected rollback version and load the data from the .zip file. Step 1
+ * lives here in the sheet; steps 2 and 3 live inside the freshly installed
+ * old version, which opens its restore wizard when it first launches.
  */
-enum class RollbackMethodUi { IN_PLACE, HELPER, MANUAL }
+enum class RollbackMethodUi { IN_PLACE, STEP_BY_STEP }
 
 /**
  * A rollback Android will refuse in place (older versionCode, or a different
@@ -271,16 +280,12 @@ fun RollbackSheet(
     blocked: RollbackBlockedUi?,
     currentVersion: String,
     method: RollbackMethodUi?,
-    helperInstalled: Boolean,
     onLoadVersions: (force: Boolean) -> Unit,
     onRollbackTo: (RollbackVersionUi, RollbackMethodUi?, skipBackup: Boolean) -> Unit,
     onRetryDownload: () -> Unit,
     onOpenInstaller: () -> Unit,
     onUninstall: () -> Unit,
-    onInstallHelper: () -> Unit,
-    onOpenHelper: () -> Unit,
     onOpenDownloads: () -> Unit,
-    onUseHelperInstead: () -> Unit,
     onDismiss: () -> Unit,
     // ---- v0.3.16 / v0.3.17 ----
     /** Which slice of the catalog this sheet renders (update / rollback / all). */
@@ -304,7 +309,7 @@ fun RollbackSheet(
     /**
      * Opens the system file picker so the user can restore a downloaded
      * `oneCR-data-backup-*.zip` by hand — the guaranteed route when the
-     * helper's automatic push never reached the (re)installed app.
+     * automatic restore never reached the (re)installed app.
      */
     onRestoreBackupFile: () -> Unit = {},
     // ---- v0.3.21 ----
@@ -312,9 +317,14 @@ fun RollbackSheet(
      * True while the shell bridge can run the in-place downgrade (`pm
      * install -r -d`) — the chooser then LEADS with "In place — keeps
      * everything" (no uninstall, no restore, any old version). Refreshed
-     * on every resume; a stale true falls back to the helper dance.
+     * on every resume; a stale true falls back to the step-by-step way.
      */
     inPlaceAvailable: Boolean = false,
+    // ---- v0.3.22 ----
+    /** True while the RETIRED helper app (v0.3.13–v0.3.21) is still installed. */
+    retiredHelperInstalled: Boolean = false,
+    /** Opens Android's uninstall dialog for the retired helper (one tap). */
+    onRemoveRetiredHelper: () -> Unit = {},
 ) {
     // The list loads itself the first time the sheet opens (and stays cached
     // in the coordinator afterwards — re-opening never re-fetches).
@@ -364,10 +374,10 @@ fun RollbackSheet(
     var choosingMethod by remember { mutableStateOf<RollbackVersionUi?>(null) }
     // v0.3.17: the helper was THE recommended way. v0.3.21: the in-place
     // downgrade leads whenever the bridge can run it — it is the only way
-    // that never uninstalls (and the only one that works with pre-restore-
-    // code targets); the helper stays the recommended route without a bridge.
+    // that never uninstalls. v0.3.22: the helper is retired; without a
+    // bridge the step-by-step way is the default.
     var chosenMethod by remember(inPlaceAvailable) {
-        mutableStateOf(if (inPlaceAvailable) RollbackMethodUi.IN_PLACE else RollbackMethodUi.HELPER)
+        mutableStateOf(if (inPlaceAvailable) RollbackMethodUi.IN_PLACE else RollbackMethodUi.STEP_BY_STEP)
     }
 
     // v0.3.12: the release whose notes the More button opened.
@@ -721,20 +731,58 @@ fun RollbackSheet(
                     blocked = blocked,
                     currentVersion = currentVersion,
                     onUninstall = { withCredentialVerification(onUninstall) },
-                    onUseHelperInstead = onUseHelperInstead,
                     onOpenDownloads = onOpenDownloads,
                 )
             } else if (progress != null) {
                 RollbackProgressCard(
                     progress = progress,
                     method = method,
-                    helperInstalled = helperInstalled,
+                    backup = backup,
                     onRetry = onRetryDownload,
                     onOpenInstaller = onOpenInstaller,
-                    onInstallHelper = onInstallHelper,
-                    onOpenHelper = onOpenHelper,
-                    onUseHelperInstead = onUseHelperInstead,
+                    onStepOne = { withCredentialVerification(onUninstall) },
+                    onOpenDownloads = onOpenDownloads,
                 )
+            }
+
+            // v0.3.22: the retired helper's cleanup card — a device that ran
+            // v0.3.13–v0.3.21 may still carry the old companion app; the
+            // sheet offers its one-tap removal while it sits there.
+            if (filter != RollbackSheetFilter.NEWER_ONLY && retiredHelperInstalled) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "The rollback helper app retired in v0.3.22",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Its one leftover install is still on this device — " +
+                                    "nothing uses it any more.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = onRemoveRetiredHelper) {
+                            Text("Remove it")
+                        }
+                    }
+                }
             }
 
             when (val state = catalog) {
@@ -1055,12 +1103,12 @@ private fun ReleaseNotesDialog(
 private fun RollbackProgressCard(
     progress: RollbackProgressUi,
     method: RollbackMethodUi?,
-    helperInstalled: Boolean,
+    /** The data lifeline's state — step 1's card quotes it. */
+    backup: BackupStateUi?,
     onRetry: () -> Unit,
     onOpenInstaller: () -> Unit,
-    onInstallHelper: () -> Unit,
-    onOpenHelper: () -> Unit,
-    onUseHelperInstead: () -> Unit,
+    onStepOne: () -> Unit,
+    onOpenDownloads: () -> Unit,
 ) {
     val pct = progress.totalBytes?.let { if (it > 0) progress.bytes.toFloat() / it else null }
     when {
@@ -1111,92 +1159,18 @@ private fun RollbackProgressCard(
         }
 
         progress.done -> when {
-            // v0.3.13 helper way, helper missing: the one-time setup card —
-            // the helper APK is bundled in this build, no GitHub detour.
-            method == RollbackMethodUi.HELPER && !helperInstalled -> Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.History,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = "One-time setup: install the rollback helper",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Text(
-                        text = "The v${progress.version.orEmpty()} APK is downloaded and waiting. The " +
-                            "helper is a tiny companion app that uninstalls oneCR, then " +
-                            "opens the v${progress.version.orEmpty()} installer by itself — Android only allows " +
-                            "a downgrade when a second app survives the uninstall.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Button(onClick = onInstallHelper, modifier = Modifier.fillMaxWidth()) {
-                        Text("Install rollback helper")
-                    }
-                    Text(
-                        text = "The moment the helper is installed, the rollback continues " +
-                            "automatically — no second tap.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // v0.3.13 helper way, helper present: hand the APK over.
-            method == RollbackMethodUi.HELPER -> Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = "Ready — hand off to the rollback helper",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                    Text(
-                        text = "The helper will ask you to uninstall oneCR (Android deletes " +
-                            "the current build and all its data), then open the " +
-                            "v${progress.version.orEmpty()} installer on its own. You confirm both steps.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Button(onClick = onOpenHelper, modifier = Modifier.fillMaxWidth()) {
-                        Text("Start rollback via helper")
-                    }
-                }
-            }
+            // v0.3.22: the step-by-step way's whole payload — the THREE
+            // numbered steps, each with its own button, replacing both the
+            // old helper hand-off cards and the manual blocked card. Step 1
+            // is live here; steps 2 and 3 open inside the freshly installed
+            // old version's restore wizard.
+            method == RollbackMethodUi.STEP_BY_STEP -> RollbackStepsCard(
+                targetVersion = progress.version,
+                backup = backup,
+                progressMessage = progress.message,
+                onStepOne = onStepOne,
+                onOpenDownloads = onOpenDownloads,
+            )
 
             else -> Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -1269,6 +1243,232 @@ private fun RollbackProgressCard(
 }
 
 /**
+ * v0.3.22 — the step-by-step rollback panel, the retired helper's full
+ * replacement. The helper automated the uninstall-reinstall dance and kept
+ * failing on real devices ("App not found" after it opened, APK leftovers,
+ * courier pushes that silently missed); the user asked for the opposite of
+ * automation — three EXPLICIT steps, each with its own button, tapped one
+ * after one:
+ *
+ *  1. DELETE the version already installed — this card's destructive
+ *     button. It waits for the data backup (the gate re-runs on tap) and
+ *     then opens Android's own uninstall dialog; the v<target> APK waits
+ *     in public Downloads.
+ *  2. CHECK the permissions — runs INSIDE the freshly installed rollback
+ *     version (0.3.22+): a fresh install has no permissions at all, and
+ *     reading the Downloads backup is exactly what the old silent startup
+ *     sweep kept missing. The wizard's first button checks them.
+ *  3. INSTALL the selected rollback version and LOAD the data from the
+ *     .zip — the same wizard's second button; the install itself is the
+ *     tap on the APK file in Downloads between steps 1 and 2, which this
+ *     panel spells out so nobody is left guessing what comes next.
+ *
+ * Steps 2 and 3 render as "waiting" cards here — they literally cannot run
+ * in this process (it dies with the uninstall); the freshly installed old
+ * version picks the flow up. For a target older than the restore system,
+ * the panel says so up front: the backup still lands, but THAT version has
+ * no reader for it (the in-place way is the fix when a bridge exists).
+ */
+@Composable
+private fun RollbackStepsCard(
+    /** The confirmed rollback target's version name (progress.version). */
+    targetVersion: String?,
+    backup: BackupStateUi?,
+    progressMessage: String,
+    onStepOne: () -> Unit,
+    onOpenDownloads: () -> Unit,
+) {
+    // Inside the STEP_BY_STEP branch the target is ALWAYS older than the
+    // installed build (the chooser only opens for those), so the restore
+    // support check against DATA_BACKUP_SINCE is the whole story.
+    val unsupported = targetVersion != null &&
+        !RollbackSupport.supportsDataBackup(targetVersion)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Step-by-step rollback" +
+                    (targetVersion?.let { " to v$it" } ?: ""),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Android refuses to install an older version over a newer one, " +
+                    "so the rollback runs as three numbered steps — each with its own " +
+                    "button, one after one. No helper app is involved any more; " +
+                    "Downloads carries everything through.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            // ---- Step 1 — live here, in the current app ----
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "1 · Delete the version already installed",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                        text = when (backup) {
+                            is BackupStateUi.Done ->
+                                "Your data backup (${backup.fileName}) is saved in Downloads " +
+                                    "next to the v${targetVersion.orEmpty()} APK. Tapping the button " +
+                                    "opens Android's uninstall dialog — confirm it and the " +
+                                    "current version is removed, its data deleted with it."
+                            is BackupStateUi.Creating ->
+                                "The data backup is still being written — the button waits " +
+                                    "for it to land before Android's uninstall dialog opens."
+                            is BackupStateUi.Failed ->
+                                "The data backup failed (${backup.message}) — the button " +
+                                    "will not start the uninstall until a retry succeeds."
+                            BackupStateUi.Skipped ->
+                                "No data backup — you chose to skip it. The uninstall " +
+                                    "deletes every recording, setting and log with the app."
+                            else ->
+                                "The v${targetVersion.orEmpty()} APK is saved in Downloads. Tapping the " +
+                                    "button opens Android's uninstall dialog — confirm it and " +
+                                    "the current version is removed."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        minLines = 2,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Button(
+                        onClick = onStepOne,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Step 1 — Delete installed version")
+                    }
+                }
+            }
+
+            // ---- Step 2 — waits inside the freshly installed old version ----
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "2 · Check the permissions",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "After the uninstall finishes, install the rollback version: " +
+                            "tap oneCR-v${targetVersion.orEmpty()}.apk in your Downloads folder " +
+                            "(Android asks once more to allow installs from there) and open it. " +
+                            "That app opens its own Finish-rollback screen — its first button " +
+                            "checks the permissions it needs to read your backup.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        minLines = 2,
+                        maxLines = 5,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // ---- Step 3 — the wizard's load-data button ----
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "3 · Install the rollback version & load the data",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = if (backup is BackupStateUi.Skipped) {
+                            "The same screen's second button finishes the install — but you " +
+                                "skipped the backup, so there is no .zip to load: the old " +
+                                "version starts empty."
+                        } else {
+                            "The same screen's second button finishes the job: it installs " +
+                                "your saved data back from the .zip backup — recordings, " +
+                                "settings and logs — and restarts into the recovered app. " +
+                                "You land exactly where you left this version."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        minLines = 2,
+                        maxLines = 5,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (unsupported) {
+                Text(
+                    text = "v${targetVersion.orEmpty()} predates the restore system — steps 2 and 3 " +
+                        "will find nothing to load: THIS version cannot read a data backup. " +
+                        "The archive stays in Downloads as the lifeline; updating to v0.3.20 " +
+                        "or newer restores it automatically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onOpenDownloads) {
+                    Text("Open Downloads")
+                }
+                Text(
+                    text = progressMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/**
  * v0.3.12: the guided card for a rollback Android refuses in place. v0.3.11
  * handed the APK to the installer regardless and left the user on the
  * system's bare "App not installed" dialog with nothing but a Done button.
@@ -1281,7 +1481,6 @@ private fun RollbackBlockedCard(
     blocked: RollbackBlockedUi,
     currentVersion: String,
     onUninstall: () -> Unit,
-    onUseHelperInstead: () -> Unit,
     onOpenDownloads: () -> Unit,
 ) {
     Surface(
@@ -1367,9 +1566,6 @@ private fun RollbackBlockedCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                TextButton(onClick = onUseHelperInstead, modifier = Modifier.weight(1f)) {
-                    Text("Use the helper instead", textAlign = TextAlign.Center)
-                }
                 TextButton(onClick = onOpenDownloads, modifier = Modifier.weight(1f)) {
                     Text("Open Downloads", textAlign = TextAlign.Center)
                 }
@@ -1403,9 +1599,12 @@ private fun RollbackMethodChooserDialog(
     onCancel: () -> Unit,
     onContinue: () -> Unit,
 ) {
-    // v0.3.17: two ways; v0.3.21: three. The descriptions stay honest per
-    // way: the in-place row never promises a restore (there is none to do)
-    // and the uninstall-first rows keep the v0.3.20 backup wording.
+    // v0.3.17: two ways; v0.3.21: three; v0.3.22: two again — the helper is
+    // retired and its replacement is the step-by-step way, which is the
+    // v0.3.22 answer to every automation bug: three numbered steps, each
+    // with its own button, tapped one after one. The descriptions stay
+    // honest per way: the in-place row never promises a restore (there is
+    // none to do) and the step-by-step rows keep the v0.3.20 backup wording.
     val options = buildList {
         if (inPlaceAvailable) {
             add(
@@ -1423,41 +1622,25 @@ private fun RollbackMethodChooserDialog(
         }
         add(
             Triple(
-                RollbackMethodUi.HELPER,
+                RollbackMethodUi.STEP_BY_STEP,
                 if (inPlaceAvailable) {
-                    "Helper app"
+                    "Step by step — you tap each step"
                 } else {
-                    "Helper app (Recommended)"
+                    "Step by step — you tap each step (Recommended)"
                 },
                 if (skipBackup) {
-                    "A tiny companion app is installed first (bundled — no download). It saves " +
-                        "the APK, uninstalls oneCR and opens the v${version.version} installer by " +
-                        "itself. NO data backup is made — everything is deleted with the app."
+                    "Three buttons, one after one — no helper app any more: 1. DELETE the " +
+                        "version already installed (the v${version.version} APK waits in " +
+                        "Downloads); 2. CHECK the permissions in the freshly installed " +
+                        "v${version.version}; 3. INSTALL it and LOAD the data — except NO " +
+                        "data backup is made at your request, so step 3 has nothing to load."
                 } else {
-                    "A tiny companion app is installed first (bundled — no download). It saves " +
-                        "the APK AND your data backup, uninstalls oneCR, opens the " +
-                        "v${version.version} installer by itself and hands your data back when " +
-                        "the older version is in — the backup restores automatically (v0.3.17+ " +
-                        "targets; older targets keep the backup for a later update)"
-                },
-            ),
-        )
-        add(
-            Triple(
-                RollbackMethodUi.MANUAL,
-                "Manual — Downloads folder",
-                if (skipBackup) {
-                    "The v${version.version} APK stays in your Downloads folder. oneCR offers " +
-                        "the uninstall right here; afterwards you tap the " +
-                        "oneCR-v${version.version}.apk notification or the file in Downloads to " +
-                        "install. NO data backup is made — everything is deleted with the app."
-                } else {
-                    "The v${version.version} APK stays in your Downloads and a full data backup " +
-                        "is written next to it. oneCR offers the uninstall right here; " +
-                        "afterwards you tap the oneCR-v${version.version}.apk notification or " +
-                        "the file in Downloads to install. The backup restores automatically " +
-                        "once the older version is running (v0.3.17+ targets; older targets " +
-                        "keep the backup for a later update)"
+                    "Three buttons, one after one — no helper app any more: 1. DELETE the " +
+                        "version already installed (the v${version.version} APK and your data " +
+                        "backup wait in Downloads); 2. CHECK the permissions in the freshly " +
+                        "installed v${version.version}; 3. INSTALL it and LOAD the data back " +
+                        "from the .zip backup (v0.3.17+ targets; older targets keep the " +
+                        "backup for a later update)"
                 },
             ),
         )
@@ -1471,11 +1654,11 @@ private fun RollbackMethodChooserDialog(
                 Text(
                     if (inPlaceAvailable) {
                         "v${version.version} is older than your v$currentVersion. The bridge can " +
-                            "install it WITHOUT the uninstall — or you can pick an " +
-                            "uninstall-first way:"
+                            "install it WITHOUT the uninstall — or you can take it step by step:"
                     } else {
                         "v${version.version} is older than your v$currentVersion, so oneCR must be " +
-                            "uninstalled before Android accepts it. Pick who handles that:"
+                            "uninstalled before Android accepts it. The helper app is retired — " +
+                            "the step-by-step way replaces it:"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
