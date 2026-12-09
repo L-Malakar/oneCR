@@ -15,6 +15,9 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.lmalakar.onecr.MainActivity
+import com.lmalakar.onecr.privilege.api.PrivilegeHealth
+import com.lmalakar.onecr.privilege.api.PrivilegeMode
+import com.lmalakar.onecr.privilege.api.ShellCommandResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +62,14 @@ sealed interface DownloadState {
 
     data class Done(val filePath: String) : DownloadState
     data class Failed(val message: String) : DownloadState
+
+    /**
+     * v0.3.21: the IN_PLACE rollback's one privileged step — the shell bridge
+     * is running `pm install -r -d` against the downloaded APK. No bytes are
+     * moving; the bar is a status line, and success ends with the process
+     * being replaced by the older build (data untouched).
+     */
+    data class InstallingInPlace(val versionName: String) : DownloadState
 }
 
 /**
@@ -87,19 +98,37 @@ enum class RollbackBlockReason {
  * the downgrade block is real. Two ways remained: the helper app and the
  * manual Downloads route.
  *
- * v0.3.17: BRIDGE is gone — the user asked for a two-way rollback. The
- * helper is the Recommended way, EVERY rollback way takes a data backup
- * first, and the helper carries that backup back into the reinstalled app.
+ * v0.3.17 removed the BRIDGE way at the user's request; v0.3.21 brings the
+ * in-place shell downgrade BACK (as IN_PLACE, the RECOMMENDED way whenever
+ * a privilege bridge is live) — v0.3.20's helper dance proved the point it
+ * makes: a backup that is restored into a pre-v0.3.17 build has no reader
+ * there, and an uninstall-first rollback can never be "like an update".
+ * The in-place way IS an update, backwards: no uninstall, no data move,
+ * nothing to restore — the exact experience the user asked for in v0.3.20
+ * item 5, now for EVERY old version, v0.3.7 included.
  */
 enum class RollbackMethod {
+
+    /**
+     * v0.3.21 — the shell bridge runs `pm install -r -d` on the downloaded
+     * APK: Android replaces the package IN PLACE (the same dance as an
+     * update, backwards) and the data directory is never touched. No
+     * uninstall, no helper, no restore — works with ANY older release,
+     * including ones that predate the restore system entirely. Offered
+     * only while a bridge is healthy ([inPlaceDowngradeAvailable]).
+     */
+    IN_PLACE,
 
     /**
      * The bundled oneCR Rollback Helper app does the dance: oneCR hands it
      * the downloaded APK and the data backup, the helper copies both into
      * its own storage, waits for the user's uninstall confirmation, then —
      * still alive — opens the installer for the old version by itself and
-     * finally hands the data backup back for the automatic restore. The
-     * RECOMMENDED route.
+     * finally hands the data backup back for the automatic restore.
+     * v0.3.21: the APK is downloaded into oneCR's PRIVATE storage for this
+     * way — the helper is the courier, so nothing lands in the public
+     * Downloads folder (and no stale download notification outlives the
+     * dance — the "App not found" tap the user reported).
      */
     HELPER,
 
@@ -166,6 +195,21 @@ class UpdateCoordinator(
     private val scope: CoroutineScope,
     private val currentVersion: String,
     private val fetch: suspend (url: String) -> String? = ::httpGet,
+
+    /**
+     * v0.3.21: the live privilege bridge, as a lambda so the coordinator
+     * never holds a provider — whichever mode is active when the rollback
+     * fires answers. Returns null when no bridge is healthy; the in-place
+     * way is offered only while this can succeed.
+     */
+    private val privilegedShell: (suspend (command: String) -> ShellCommandResult?)? = null,
+
+    /**
+     * v0.3.21: the bridge health snapshot the chooser gates on — wired from
+     * AppContainer to the monitor's cached [PrivilegeHealth], null when no
+     * monitor is live. Cheap to read, never a round-trip.
+     */
+    private val shellHealth: () -> PrivilegeHealth? = { null },
 ) {
 
     private val _available = MutableStateFlow<UpdateInfo?>(null)
@@ -218,6 +262,16 @@ class UpdateCoordinator(
      */
     private val _rollbackMethod = MutableStateFlow<RollbackMethod?>(null)
     val rollbackMethod: StateFlow<RollbackMethod?> = _rollbackMethod.asStateFlow()
+
+    /**
+     * v0.3.21: whether the IN_PLACE way can be offered right now — a shell
+     * bridge is healthy AND this OS/mode combination can run `pm install -r
+     * -d` as shell. The sheet reads it to decide whether the chooser leads
+     * with "In place — keeps everything"; a probe re-runs on every resume,
+     * so a bridge that died mid-session is never offered.
+     */
+    private val _inPlaceDowngradeAvailable = MutableStateFlow(false)
+    val inPlaceDowngradeAvailable: StateFlow<Boolean> = _inPlaceDowngradeAvailable.asStateFlow()
 
     /**
      * v0.3.13: whether the oneCR Rollback Helper app is installed — the
@@ -301,6 +355,27 @@ class UpdateCoordinator(
     /** v0.3.13: re-checks whether the rollback helper is installed. */
     fun refreshHelperInstalled() {
         _helperInstalled.value = isHelperInstalled()
+    }
+
+    /**
+     * v0.3.21: re-probes whether the in-place downgrade can run right now —
+     * called on every app resume (next to the helper check) so a bridge that
+     * came up or died between taps never leaves the chooser stale. The read
+     * is the monitor's CACHED health (no live shell round-trip on the main
+     * thread); the monitor re-pings on its own schedule.
+     */
+    fun refreshInPlaceDowngrade() {
+        val health = shellHealth() ?: run {
+            _inPlaceDowngradeAvailable.value = false
+            return
+        }
+        _inPlaceDowngradeAvailable.value = health.isOk && when (health.mode) {
+            // Embedded ADB exists only from Android 11 (wireless debugging);
+            // Shizuku lends the same shell (UID 2000) from Android 8 up. Both
+            // run `pm install -r -d` unchanged.
+            PrivilegeMode.EMBEDDED_ADB -> Build.VERSION.SDK_INT >= 30
+            PrivilegeMode.SHIZUKU -> Build.VERSION.SDK_INT >= 26
+        }
     }
 
     init {
@@ -636,6 +711,7 @@ class UpdateCoordinator(
         while (true) {
             val current = _download.value
             if (current is DownloadState.Running) return false
+            if (current is DownloadState.InstallingInPlace) return false
             if (_download.compareAndSet(current, DownloadState.Running(null, 0, null))) return true
         }
     }
@@ -752,10 +828,24 @@ class UpdateCoordinator(
                 // the v0.3.12 pre-flight. v0.3.17: EVERY way takes the data
                 // backup first — and the destructive steps wait for it to
                 // actually land; a failed backup stops the rollback.
+                // v0.3.21: the in-place way stages the private APK into
+                // public Downloads first — the shell bridge can only read
+                // /sdcard/Download, never oneCR's private storage.
                 awaitRollbackBackupThen(
                     onReady = {
                         when (_rollbackMethod.value) {
                             RollbackMethod.HELPER -> handOffToHelper()
+                            RollbackMethod.IN_PLACE -> {
+                                val staged = stageApkForShell(info)
+                                if (staged != null) {
+                                    installInPlace(File(staged))
+                                } else {
+                                    _download.value = DownloadState.Failed(
+                                        "could not stage the APK where the shell bridge can " +
+                                            "read it — retry (DownloadManager path) or use the helper way",
+                                    )
+                                }
+                            }
                             else -> {
                                 val block = rollbackInstallBlock(target, info, apkInDownloads = false)
                                 if (block != null) {
@@ -767,6 +857,7 @@ class UpdateCoordinator(
                             }
                         }
                     },
+                    requireBackup = _rollbackMethod.value != RollbackMethod.IN_PLACE,
                 )
             } else {
                 launchInstaller()
@@ -854,31 +945,41 @@ class UpdateCoordinator(
     }
 
     /**
-     * Downloads the confirmed release through the SYSTEM DownloadManager
-     * (v0.3.12) into the public Downloads folder, then routes the finished
-     * APK by the way the user picked (v0.3.13; v0.3.14 drops DIRECT):
+     * Downloads the confirmed release, then routes the finished APK by the
+     * way the user picked (v0.3.13; v0.3.14 drops DIRECT; v0.3.21 adds
+     * IN_PLACE):
      *
+     *   - IN_PLACE: the shell bridge runs `pm install -r -d` — the in-place
+     *     downgrade; data never moves. Offered only while a bridge is live.
      *   - HELPER: handed to the oneCR Rollback Helper, which uninstalls
      *     oneCR and then opens the installer itself (auto-installing the
-     *     helper first when it is missing).
-     *   - MANUAL / null: the v0.3.12 flow — pre-flight, and a blocked
-     *     install raises [rollbackBlocked] for the sheet's guided card.
-     *     A null method also covers same-or-newer targets, which the
+     *     helper first when it is missing). The APK downloads into oneCR's
+     *     PRIVATE storage for this way (v0.3.21) — the helper is the
+     *     courier, the public Downloads folder stays clean.
+     *   - MANUAL / null: the v0.3.12 flow — the APK lands in the public
+     *     Downloads folder (it must outlive the uninstall), pre-flight, and
+     *     a blocked install raises [rollbackBlocked] for the sheet's guided
+     *     card. A null method also covers same-or-newer targets, which the
      *     pre-flight lets straight through to the installer.
      *
-     * Why DownloadManager: the APK must outlive oneCR's own uninstall (the
-     * rollback's one irreversible step), and the system download
-     * notification — titled "oneCR v<x>" — is still on screen after that
-     * uninstall, one tap away from installing the chosen version.
      * [claimDownload] still keeps a rollback and an update from racing.
      */
     fun beginRollback(info: UpdateInfo, method: RollbackMethod? = null, skipBackup: Boolean = false) {
-        // A running download owns the slot — a second confirmation tap (or a
-        // different version picked mid-download) must not hijack it.
+        // A running download (or an in-flight shell install) owns the slot —
+        // a second confirmation tap (or a different version picked
+        // mid-download) must not hijack it.
         if (_download.value is DownloadState.Running) return
+        if (_download.value is DownloadState.InstallingInPlace) return
+        // v0.3.21: a stale IN_PLACE choice (the bridge died since the chooser
+        // opened) falls back to the helper dance instead of failing later.
+        val resolved = if (method == RollbackMethod.IN_PLACE && !_inPlaceDowngradeAvailable.value) {
+            RollbackMethod.HELPER
+        } else {
+            method
+        }
         _rollbackTarget.value = info
         _rollbackBlocked.value = null
-        _rollbackMethod.value = method
+        _rollbackMethod.value = resolved
         // v0.3.20: the user's no-backup decision (warning already confirmed)
         // rides with THIS rollback only — [clearRollbackState] re-arms the
         // gate for the next attempt.
@@ -894,6 +995,7 @@ class UpdateCoordinator(
     fun retryRollback() {
         val target = _rollbackTarget.value ?: return
         if (_download.value is DownloadState.Running) return
+        if (_download.value is DownloadState.InstallingInPlace) return
         _rollbackBlocked.value = null
         _download.value = DownloadState.Idle
         if (claimDownload()) {
@@ -936,8 +1038,18 @@ class UpdateCoordinator(
      * the rollback STOPS (the sheet shows the red failure card): the user
      * asked for a rollback that can never cost their recordings, so a
      * backup-less rollback no longer proceeds.
+     *
+     * v0.3.21: the IN_PLACE way passes [requireBackup] = false — nothing is
+     * deleted there, so the archive is QUIET INSURANCE: it is still created
+     * (belt-and-suspenders for the "old code reads newer data files" corner)
+     * but a failure never stops a rollback that cannot lose data. The gate
+     * also re-arms itself: a previous attempt's Failed state does not block
+     * the next one (it used to read Done-only and silently skip the backup).
      */
-    private fun awaitRollbackBackupThen(onReady: suspend () -> Unit) {
+    private fun awaitRollbackBackupThen(
+        onReady: suspend () -> Unit,
+        requireBackup: Boolean = true,
+    ) {
         val target = _rollbackTarget.value
         if (target == null || !isOlderTarget(target)) {
             // A forward/same-version install deletes nothing — no backup gate.
@@ -967,12 +1079,18 @@ class UpdateCoordinator(
             when (_backupState.value) {
                 is RollbackDataBackup.BackupState.Done -> onReady()
                 is RollbackDataBackup.BackupState.Failed -> {
-                    // Stop the rollback: without the backup the uninstall
-                    // would delete recordings with no recovery path.
-                    _download.value = DownloadState.Failed(
-                        "the data backup failed, so the rollback stopped for your " +
-                            "data's safety. Retry the rollback to try the backup again.",
-                    )
+                    if (!requireBackup) {
+                        // The in-place way deletes nothing — a failed archive
+                        // costs nothing, the rollback continues.
+                        onReady()
+                    } else {
+                        // Stop the rollback: without the backup the uninstall
+                        // would delete recordings with no recovery path.
+                        _download.value = DownloadState.Failed(
+                            "the data backup failed, so the rollback stopped for your " +
+                                "data's safety. Retry the rollback to try the backup again.",
+                        )
+                    }
                 }
                 else -> Unit
             }
@@ -1297,20 +1415,31 @@ class UpdateCoordinator(
      * finished APK. Falls back to the legacy in-app pipeline when the system
      * download cannot be started (Android 8/9 without the storage grant,
      * DownloadManager disabled by the ROM) — the pre-flight still runs there.
+     *
+     * v0.3.21: the way picks the download sink. The HELPER way downloads
+     * into oneCR's PRIVATE updates dir — the helper copies the APK into its
+     * own storage before anything destructive, so a public Downloads copy
+     * is pure clutter (the user's complaint: the APK stayed on the device
+     * after a helper rollback; and the stale download notification was a
+     * "App not found" tap after the dance). MANUAL keeps the public file —
+     * it must outlive the uninstall, it IS the lifeline. IN_PLACE keeps it
+     * too — the shell bridge reads /sdcard/Download as its install source.
      */
     private suspend fun runRollbackDownload(info: UpdateInfo) {
         // A stale system-download id from an earlier target must not route
         // the legacy fallback's installer hand-off at the old DM entry.
         rollbackDmId = null
-        val id = enqueueSystemDownload(info)
+        val publicDownload = when (_rollbackMethod.value) {
+            RollbackMethod.HELPER -> false
+            else -> true
+        }
+        val id = if (publicDownload) enqueueSystemDownload(info) else null
         if (id != null) {
             rollbackDmId = id
             watchSystemDownload(id, info)
             val apk = publicRollbackApk(info)
             if (apk.exists() && apk.length() > 0L) {
                 _download.value = DownloadState.Done(apk.absolutePath)
-                // v0.3.17: EVERY way backs up first, and nothing destructive
-                // happens until the backup has actually landed.
                 awaitRollbackBackupThen(
                     onReady = {
                         when (_rollbackMethod.value) {
@@ -1318,6 +1447,10 @@ class UpdateCoordinator(
                             // AND data backup ride to it, and it brings the
                             // data back when the rollback lands.
                             RollbackMethod.HELPER -> handOffToHelper()
+
+                            // v0.3.21: the shell bridge replaces the package
+                            // IN PLACE — no uninstall, no restore, data stays.
+                            RollbackMethod.IN_PLACE -> installInPlace(apk)
 
                             // Manual (and the no-choice forward/same-version
                             // path): pre-flight, guided card when Android
@@ -1335,6 +1468,10 @@ class UpdateCoordinator(
                             }
                         }
                     },
+                    // v0.3.21: the in-place way deletes NOTHING — the archive
+                    // is quiet insurance, and its failure never stops the
+                    // one rollback that cannot lose data.
+                    requireBackup = _rollbackMethod.value != RollbackMethod.IN_PLACE,
                 )
             } else {
                 _download.value = DownloadState.Failed("download did not complete")
@@ -1351,6 +1488,132 @@ class UpdateCoordinator(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             "oneCR-v${info.versionName}.apk",
         )
+
+    // ------------------------------------------------------------------
+    // v0.3.21 — the in-place downgrade (the rollback with update semantics)
+    // ------------------------------------------------------------------
+
+    /**
+     * Copies the in-app-fallback APK (filesDir) into public Downloads so the
+     * shell bridge can read it. Returns the /storage path, or null when the
+     * copy cannot be made (scoped-storage refusal, DownloadManager missing).
+     * Ported from v0.3.16's BRIDGE way, where it ran against the same
+     * `pm install -r -d` command.
+     */
+    private suspend fun stageApkForShell(info: UpdateInfo): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val source = File(updateDir(), "oneCR-v${info.versionName}.apk")
+            if (!source.exists() || source.length() == 0L) return@runCatching null
+            val name = "oneCR-v${info.versionName}.apk"
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(
+                        android.provider.MediaStore.Downloads.MIME_TYPE,
+                        "application/vnd.android.package-archive",
+                    )
+                    put(
+                        android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS,
+                    )
+                }
+                val resolver = appContext.contentResolver
+                val uri = resolver.insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    values,
+                ) ?: return@runCatching null
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        source.inputStream().use { it.copyTo(out, 64 * 1024) }
+                    } ?: return@runCatching null
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    return@runCatching null
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val downloads = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS,
+                )
+                if (!downloads.isDirectory && !downloads.mkdirs()) return@runCatching null
+                source.copyTo(File(downloads, name), overwrite = true)
+            }
+            "/storage/emulated/0/Download/$name"
+        }.getOrNull()
+    }
+
+    /**
+     * The whole trick in one shell line: `pm install -r -d` runs as UID 2000
+     * through the privilege bridge, and `-d` is the flag Android reserves for
+     * exactly this — an in-place DOWNGRADE that replaces the APK while the
+     * data directory stays untouched. No uninstall, no helper, no backup
+     * restore: the user's data is where they left it, because it never left.
+     * Works for ANY older release — v0.3.7 included — which is precisely the
+     * case no uninstall-first way can ever cover (a pre-restore-code build
+     * has no reader for the backup).
+     *
+     * The download already landed in the public Downloads folder — the one
+     * location shell can read (oneCR's private storage is invisible to it).
+     * On success the process is killed by the package manager mid-command
+     * (the package was just replaced), so anything after the command is
+     * best-effort; the user reopens the older build and finds everything.
+     * The Downloads APK is removed best-effort afterwards (v0.3.21 item 1 —
+     * no rollback leftovers) — when the process dies first, the file stays
+     * as the manual lifeline, exactly like the manual way's copy.
+     */
+    private fun installInPlace(apk: File) {
+        val target = _rollbackTarget.value ?: return
+        val shell = privilegedShell
+        if (shell == null) {
+            // The bridge died between the chooser and the install — fall back
+            // to the helper dance with the same downloaded APK.
+            _rollbackMethod.value = RollbackMethod.HELPER
+            handOffToHelper()
+            return
+        }
+        _download.value = DownloadState.InstallingInPlace(target.versionName)
+        scope.launch {
+            // The path shell reads. /sdcard is the canonical fuse view of the
+            // same volume DownloadManager wrote into.
+            val path = "/sdcard/Download/${apk.name}"
+            if (!apk.exists() || apk.length() == 0L) {
+                _download.value = DownloadState.Failed("the downloaded APK went missing")
+                return@launch
+            }
+            val result = runCatching { shell("pm install -r -d \"$path\"") }.getOrNull()
+            val output = result?.combinedOutput.orEmpty().trim()
+            when {
+                result == null -> {
+                    _download.value = DownloadState.Failed(
+                        "the privilege bridge dropped before the install could run — " +
+                            "reconnect it (Settings → Privilege bridge) and retry, or use the helper way",
+                    )
+                }
+
+                result.ok && output.contains("Success", ignoreCase = true) -> {
+                    // The replace landed; this process may already be gone.
+                    // Clean the Downloads APK best-effort (item 1) — a later
+                    // launch of any oneCR removes its own stale rows too.
+                    runCatching {
+                        rollbackDmId?.let { id ->
+                            val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE)
+                                as? DownloadManager
+                            dm?.remove(id)
+                        }
+                    }
+                    _download.value = DownloadState.Done(apk.absolutePath)
+                }
+
+                else -> {
+                    _download.value = DownloadState.Failed(
+                        output.lineSequence().firstOrNull { it.isNotBlank() }
+                            ?.take(180)
+                            ?: "the bridge could not install the APK",
+                    )
+                }
+            }
+        }
+    }
 
     /**
      * Hands the rollback to the system DownloadManager: public Downloads
