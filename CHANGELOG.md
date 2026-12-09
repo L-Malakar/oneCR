@@ -4,6 +4,99 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.22] — 2026-12-10
+
+The helper retires; the user takes over — one button per step. v0.3.21's
+report was three leftovers: the helper's automation still fails on real
+devices, an APK still sits on the device afterwards, and a manual
+uninstall-reinstall still ends with "the data can not load". The answer
+this time is not another automation patch — it is the opposite. The helper
+app is REMOVED from the build entirely, and its dance is replaced by the
+**step-by-step rollback**: three numbered steps, each with its own button,
+tapped one after one — exactly what was asked. And the "data can not load"
+case gets its honest fix: the old restore was a SILENT startup sweep that
+quietly found nothing whenever the fresh install lacked the Downloads read
+grant (every Android 10+ reinstall — the archive is orphaned scoped
+storage); now the missing permission is an explicit step with a button,
+the restore runs only when its button is tapped, and where Android hides
+Downloads entirely (13+) the wizard opens the SAF file picker, which needs
+no permission on any version.
+
+### Added
+- **The step-by-step rollback (the helper's replacement)** — for an older
+  target the way-chooser now offers **"Step by step — you tap each step
+  (Recommended)"** (next to the in-place way when a bridge is live). After
+  the download and the data backup land, the sheet renders THREE numbered
+  step cards instead of any hand-off: **1 · Delete the version already
+  installed** (the red button — it waits for the backup gate, then opens
+  Android's own uninstall dialog), **2 · Check the permissions** and
+  **3 · Install the rollback version & load the data** (the card spells out
+  the manual install between the steps: tap `oneCR-v<x>.apk` in Downloads).
+  Steps 2 and 3 run inside the freshly installed old version — the sheet
+  says exactly that instead of pretending an app is still working.
+- **The "Finish your rollback" wizard** — the visible end of the
+  step-by-step flow, steps 2 and 3 as buttons. A freshly installed oneCR
+  that finds a waiting `oneCR-data-backup-*.zip` in Downloads opens the
+  wizard INSTEAD of the app shell: **Step 2 — Check the permissions** asks
+  for the exact grant this Android version needs (READ on 10–12, the legacy
+  pair on 8–9, nothing on 13+ — where the card says so honestly), shows a
+  green check when ready, and offers App settings after a denial;
+  **Step 3 — Install the rollback version & load the data** unpacks the
+  archive (databases, preferences, the whole files tree), best-effort
+  cleans the leftover rollback APK from Downloads and restarts into the
+  recovered app. A readable archive loads with no picker; an unreadable one
+  (the usual Android 13+ case) routes through the SAF file picker — zero
+  permissions needed. "Start fresh instead" dismisses it and leaves the
+  archive in Downloads; the restore door in the rollback sheet still loads
+  it any time.
+- **Backup detection that survives unreadability** — the v0.3.17 sweep only
+  answered when the archive was READABLE, so a fresh install without the
+  grant saw "nothing to restore" and the user saw silence. The wizard's
+  probe now asks a second question (`hasBackupCandidate`): does a backup
+  EXIST at all — and opens for it even when this install cannot read it
+  yet.
+- **The retired helper's cleanup card** — the helper APK stopped shipping
+  with this release, but a device that ran v0.3.13–v0.3.21 may still carry
+  it. The rollback sheet shows a one-tap **Remove it** card while it does
+  (Android's own uninstall dialog is the confirmation; a manifest
+  `<queries>` entry keeps the retired package visible).
+
+### Removed
+- **The rollback helper app, end to end** — the `rollback-helper` Gradle
+  module, the bundled `oneCR-rollback-helper.apk` asset, the HELPER
+  rollback way and every code path behind it (the hand-off, the bundled-APK
+  installer, the manual-way courier flash, the helper-installed resume
+  logic). The manifest's queries, the coordinator's state and the sheet's
+  cards shrink accordingly. v0.3.13–v0.3.21's helper way is history; the
+  release artifacts are now the main APK, the source zip and the checksums
+  — no helper APK.
+
+### Fixed
+- **"The data can not load in the old version" — the real root cause, on
+  the manual path** — the restore sweep ran at startup SILENTLY and its
+  MediaStore read failed without the Downloads grant, so a fresh install
+  showed nothing, asked nothing, restored nothing. The wizard makes every
+  step of the load-back explicit and fixable: permission first (with a
+  button), restore second (with a button), and a picker fallback that
+  cannot be blocked by any Android permission model. The restore never
+  runs silently any more — nothing can quietly miss again.
+- **The APK-in-Downloads lifetime is now honest** — the step-by-step way
+  downloads into PUBLIC Downloads deliberately (it must outlive the
+  uninstall — it IS the install source after the helper is gone), and once
+  the restore lands the wizard deletes the leftover `oneCR-v*.apk`
+  best-effort, closing the "APK file saved in the device" complaint from
+  the manual side too.
+
+### Changed
+- Version bumped to 0.3.22 (versionCode 30); the README's download button,
+  badges, install notes and rollback support table move to v0.3.22 with it
+  (and stay maintained every release from now on).
+- The way-chooser is two ways again: **In place** (bridge live — unchanged,
+  still the data-lives answer for pre-restore-code targets) and **Step by
+  step** (no bridge needed). A bridge that dies between the chooser and the
+  install now falls back to the step-by-step panel instead of the helper
+  dance.
+
 ## [0.3.21] — 2026-12-09
 
 The rollback's last hard case, closed. v0.3.20 left one thing broken:
