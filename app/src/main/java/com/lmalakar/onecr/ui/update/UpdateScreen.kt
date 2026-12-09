@@ -259,6 +259,24 @@ fun UpdateScreen(
             // ---- Download state ------------------------------------------------
             when (val state = downloadState) {
                 is DownloadState.Running -> DownloadProgressRow(state)
+                // v0.3.21: the rollback's in-place step — an install status,
+                // not a download; the update page shows the same line.
+                is DownloadState.InstallingInPlace -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.History,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "Installing v${state.versionName} in place — " +
+                            "nothing is deleted…",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
                 is DownloadState.Done -> Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -385,6 +403,7 @@ fun UpdateScreen(
                     // discontinued page, installing is paused too: a download
                     // racing the probe would be dismissed by its answer.
                     enabled = downloadState !is DownloadState.Running &&
+                        downloadState !is DownloadState.InstallingInPlace &&
                         (discontinuedMode || (!dontRemindAgain && !laterCheckInFlight)),
                     modifier = Modifier.weight(2f),
                 ) {
@@ -399,6 +418,8 @@ fun UpdateScreen(
                             is DownloadState.Done -> "Install"
                             is DownloadState.Running ->
                                 state.versionName?.let { "Downloading v$it…" } ?: "Downloading…"
+                            is DownloadState.InstallingInPlace ->
+                                "Installing v${state.versionName} in place…"
                             else -> "Update & install"
                         },
                     )
