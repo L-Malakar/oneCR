@@ -199,11 +199,16 @@ fun OneCRApp(container: AppContainer) {
     // v0.3.16/17: the data lifeline, mapped for the sheets (the feature
     // module cannot see the coordinator types).
     val backupStateRaw by container.updateCoordinator.backupState.collectAsState()
+    // Mapped onto the feature module's plain UI models — :feature:settings
+    // cannot see the coordinator types (no reverse :app dependency).
     val backupUi = when (val b = backupStateRaw) {
         RollbackDataBackup.BackupState.Idle -> BackupStateUi.Idle
         RollbackDataBackup.BackupState.Creating -> BackupStateUi.Creating
         is RollbackDataBackup.BackupState.Done -> BackupStateUi.Done(b.fileName)
         is RollbackDataBackup.BackupState.Failed -> BackupStateUi.Failed(b.message)
+        // v0.3.20: the user-confirmed backup-less rollback — the sheet shows
+        // the amber "skipped at your request" warning card.
+        RollbackDataBackup.BackupState.Skipped -> BackupStateUi.Skipped
     }
 
     // v0.3.14: the Later probe, the forced discontinued page and the update
@@ -223,17 +228,40 @@ fun OneCRApp(container: AppContainer) {
     // denied)" and stop. The rollback sheet asks on open and keeps an
     // actionable row until the grant lands; the tick invalidates the derived
     // state the moment the system dialog answers.
+    //
+    // v0.3.20 item 1: after a FIRST-TRY DENIAL the ask comes back on every
+    // Roll back tap (the sheet's storage gate re-fires this launcher), and
+    // the launcher asks for READ alongside WRITE — the same grant the
+    // post-rollback restore sweep needs to FIND the archive a fresh install
+    // no longer owns (Android 10–12: READ widens the MediaStore query).
     var storageGrantTick by remember { mutableIntStateOf(0) }
     var storageGrantDenied by remember { mutableStateOf(false) }
     val storageGrantLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        storageGrantDenied = !granted
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        storageGrantDenied = grants.values.any { !it }
         storageGrantTick++
     }
     val needsLegacyStorageGrant = remember(storageGrantTick) {
         Build.VERSION.SDK_INT < 29 &&
             !RollbackDataBackup.legacyStorageGranted(context)
+    }
+
+    // v0.3.20: the manual restore door — the system file picker (SAF) needs
+    // NO permission on any Android version, so a rolled-back install can
+    // always load its data back by picking the Downloads archive by hand.
+    val restoreBackupPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            container.updateCoordinator.restoreFromPickedBackup(uri)
+        }
     }
 
     // Mapped onto the feature module's plain UI models — :feature:settings
@@ -571,10 +599,11 @@ fun OneCRApp(container: AppContainer) {
                         onLoadRollbackVersions = { force ->
                             container.updateCoordinator.loadReleases(force)
                         },
-                        onRollbackTo = { version, method ->
+                        onRollbackTo = { version, method, skipBackup ->
                             container.updateCoordinator.beginRollback(
                                 version.toUpdateInfo(),
                                 method.toCoordinatorMethod(),
+                                skipBackup,
                             )
                         },
                         onRetryRollback = container.updateCoordinator::retryRollback,
@@ -584,6 +613,9 @@ fun OneCRApp(container: AppContainer) {
                         onOpenHelperRollback = container.updateCoordinator::handOffToHelper,
                         onOpenRollbackDownloads = container.updateCoordinator::openDownloads,
                         onUseHelperForRollback = container.updateCoordinator::switchToHelperRoute,
+                        onRestoreBackupFile = {
+                            restoreBackupPicker.launch(arrayOf("application/zip"))
+                        },
                         rollbackBackup = backupUi,
                         onUninstallApp = container.updateCoordinator::uninstallCurrentVersion,
                         // v0.3.15: the Danger zone's factory reset — wipes all
@@ -608,7 +640,10 @@ fun OneCRApp(container: AppContainer) {
                         needsStorageGrant = needsLegacyStorageGrant,
                         onRequestStorageGrant = {
                             storageGrantLauncher.launch(
-                                android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                arrayOf(
+                                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                                ),
                             )
                         },
                         storageGrantDenied = storageGrantDenied,
@@ -820,10 +855,11 @@ fun OneCRApp(container: AppContainer) {
             method = rollbackMethodUi,
             helperInstalled = helperInstalled,
             onLoadVersions = { force -> container.updateCoordinator.loadReleases(force) },
-            onRollbackTo = { version, method ->
+            onRollbackTo = { version, method, skipBackup ->
                 container.updateCoordinator.beginRollback(
                     version.toUpdateInfo(),
                     method.toCoordinatorMethod(),
+                    skipBackup,
                 )
             },
             onRetryDownload = container.updateCoordinator::retryRollback,
@@ -835,13 +871,20 @@ fun OneCRApp(container: AppContainer) {
             onUseHelperInstead = container.updateCoordinator::switchToHelperRoute,
             onDismiss = { showVersionsSheet = false },
             backup = backupUi,
+            // v0.3.20: the manual restore door rides on this sheet too.
+            onRestoreBackupFile = {
+                restoreBackupPicker.launch(arrayOf("application/zip"))
+            },
             // v0.3.18: the Android 8–9 storage grant — the same lift the
             // Settings sheet gets, for rollbacks started from the update
             // page's "Other versions".
             needsStorageGrant = needsLegacyStorageGrant,
             onRequestStorageGrant = {
                 storageGrantLauncher.launch(
-                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    arrayOf(
+                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                    ),
                 )
             },
             storageGrantDenied = storageGrantDenied,
