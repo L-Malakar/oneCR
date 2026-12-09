@@ -90,31 +90,18 @@ object RollbackDataBackup {
     private const val BUFFER = 64 * 1024
 
     /**
-     * v0.3.17: the private staging copy the helper couriers. Inside the
+     * v0.3.17: the private staging copy the archive step writes. Inside the
      * updates dir on purpose — the archive step EXCLUDES files/updates, so
      * a previous rollback's staging copy can never back up itself.
+     * v0.3.22: the helper is retired and the courier copy has no reader any
+     * more — the staging zip stays (createBackup's pipeline is built around
+     * it), but the courier constants and the push path are gone.
      */
     const val STAGING_NAME = "oneCR-data-backup.zip"
 
     /**
-     * v0.3.17: the couriered archive's name as the helper stores it (the
-     * helper saves the zip under exactly this file name). Same value as
-     * [STAGING_NAME] by convention — one name, so the restore marker the
-     * push path writes matches the staging name the sweep would use.
-     */
-    const val COURIER_ARCHIVE_NAME = "oneCR-data-backup.zip"
-
-    /**
-     * v0.3.17: helper → oneCR launch-intent extras (mirrored by the helper's
-     * MainActivity constants). The URI points into the helper's own content
-     * provider with a read grant attached to the intent.
-     */
-    const val RESTORE_EXTRA_URI = "com.lmalakar.onecr.rollbackhelper.extra.RESTORE_URI"
-    const val RESTORE_EXTRA_VERSION = "com.lmalakar.onecr.rollbackhelper.extra.RESTORE_VERSION"
-
-    /**
-     * Archives the app's data: first the private staging copy (the helper's
-     * courier payload), then the user-visible Downloads archive. Returns the
+     * Archives the app's data: first the private staging copy (the pipeline's
+     * build target), then the user-visible Downloads archive. Returns the
      * Downloads archive's display name on success.
      *
      * v0.3.20 — two guarantees the user asked for:
@@ -420,6 +407,53 @@ object RollbackDataBackup {
 
     /** Where a fresh backup shows up, for the sheet's copy. */
     const val BACKUP_LOCATION_HINT = "Downloads"
+
+    // ------------------------------------------------------------------
+    // v0.3.22 — the restore wizard: detection that survives unreadability
+    // ------------------------------------------------------------------
+
+    /**
+     * The newest unrestored `oneCR-data-backup*.zip` in Downloads, by display
+     * name — EVEN when the current install cannot open it. The v0.3.17 sweep
+     * only answered when the archive was READABLE, so a fresh install without
+     * the Downloads read grant (every Android 10+ reinstall) silently saw
+     * "nothing to restore" — the exact "the data can not load" report this
+     * release fixes. The wizard's probe asks this second question so it still
+     * opens, and its step 3 falls back to the SAF file picker, which needs no
+     * permission on any Android version. A "start fresh" dismissal marks the
+     * archive restored WITHOUT deleting it — marked names never come back.
+     */
+    fun backupCandidate(context: Context): String? {
+        if (Build.VERSION.SDK_INT >= 29) {
+            return runCatching {
+                var found: String? = null
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+                    "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? AND " +
+                        "${MediaStore.Downloads.IS_PENDING} = 0",
+                    arrayOf("$BACKUP_PREFIX%"),
+                    "${MediaStore.Downloads.DATE_ADDED} DESC",
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(1) ?: continue
+                        if (wasRestored(context, name)) continue
+                        found = name
+                        break
+                    }
+                }
+                found
+            }.getOrNull()
+        }
+        @Suppress("DEPRECATION")
+        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        return downloads
+            ?.listFiles { f -> f.isFile && f.name.startsWith(BACKUP_PREFIX) }
+            .orEmpty()
+            .sortedByDescending { it.lastModified() }
+            .firstOrNull { it.length() > 0L && !wasRestored(context, it.name) }
+            ?.name
+    }
 
     // ------------------------------------------------------------------
     // v0.3.17 — automatic restore: startup discovery + the idempotence marker
