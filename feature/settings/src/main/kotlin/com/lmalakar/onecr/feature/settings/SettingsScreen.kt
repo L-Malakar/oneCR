@@ -182,21 +182,20 @@ fun SettingsScreen(
     // v0.3.11: the rollback area — catalog + progress live in :app's
     // UpdateCoordinator and arrive here as mapped UI models. v0.3.12 adds
     // the blocked-install card and its two callbacks. v0.3.13 adds the
-    // rollback way-chooser and the helper's callbacks.
+    // rollback way-chooser and the step-by-step callbacks.
     rollbackCatalog: RollbackCatalogUi,
     rollbackProgress: RollbackProgressUi?,
     rollbackBlocked: RollbackBlockedUi?,
     rollbackMethod: RollbackMethodUi?,
-    rollbackHelperInstalled: Boolean,
+    retiredHelperInstalled: Boolean,
     onLoadRollbackVersions: (force: Boolean) -> Unit,
     onRollbackTo: (RollbackVersionUi, RollbackMethodUi?, skipBackup: Boolean) -> Unit,
     onRetryRollback: () -> Unit,
     onOpenRollbackInstaller: () -> Unit,
     onUninstallForRollback: () -> Unit,
-    onInstallRollbackHelper: () -> Unit,
-    onOpenHelperRollback: () -> Unit,
     onOpenRollbackDownloads: () -> Unit,
-    onUseHelperForRollback: () -> Unit,
+    // v0.3.22: the retired helper's one-tap removal.
+    onRemoveRetiredHelper: () -> Unit,
     // v0.3.20: the manual restore door (SAF pick of a downloaded backup).
     onRestoreBackupFile: () -> Unit,
     // v0.3.21: the in-place downgrade's availability (a live privilege
@@ -291,16 +290,14 @@ fun SettingsScreen(
                 rollbackProgress = rollbackProgress,
                 rollbackBlocked = rollbackBlocked,
                 rollbackMethod = rollbackMethod,
-                rollbackHelperInstalled = rollbackHelperInstalled,
+                retiredHelperInstalled = retiredHelperInstalled,
                 onLoadRollbackVersions = onLoadRollbackVersions,
                 onRollbackTo = onRollbackTo,
                 onRetryRollback = onRetryRollback,
                 onOpenRollbackInstaller = onOpenRollbackInstaller,
                 onUninstallForRollback = onUninstallForRollback,
-                onInstallRollbackHelper = onInstallRollbackHelper,
-                onOpenHelperRollback = onOpenHelperRollback,
                 onOpenRollbackDownloads = onOpenRollbackDownloads,
-                onUseHelperForRollback = onUseHelperForRollback,
+                onRemoveRetiredHelper = onRemoveRetiredHelper,
                 onRestoreBackupFile = onRestoreBackupFile,
                 inPlaceDowngradeAvailable = inPlaceDowngradeAvailable,
                 onUninstallApp = onUninstallApp,
@@ -373,16 +370,15 @@ private fun RootSettings(
     rollbackProgress: RollbackProgressUi?,
     rollbackBlocked: RollbackBlockedUi?,
     rollbackMethod: RollbackMethodUi?,
-    rollbackHelperInstalled: Boolean,
+    retiredHelperInstalled: Boolean,
     onLoadRollbackVersions: (force: Boolean) -> Unit,
     onRollbackTo: (RollbackVersionUi, RollbackMethodUi?, skipBackup: Boolean) -> Unit,
     onRetryRollback: () -> Unit,
     onOpenRollbackInstaller: () -> Unit,
     onUninstallForRollback: () -> Unit,
-    onInstallRollbackHelper: () -> Unit,
-    onOpenHelperRollback: () -> Unit,
     onOpenRollbackDownloads: () -> Unit,
-    onUseHelperForRollback: () -> Unit,
+    // v0.3.22: the retired helper's one-tap removal.
+    onRemoveRetiredHelper: () -> Unit,
     // v0.3.20: the manual restore door (SAF pick of a downloaded backup).
     onRestoreBackupFile: () -> Unit,
     // v0.3.21: the in-place downgrade's availability (a live privilege
@@ -836,16 +832,13 @@ private fun RootSettings(
             blocked = rollbackBlocked,
             currentVersion = currentVersion,
             method = rollbackMethod,
-            helperInstalled = rollbackHelperInstalled,
             onLoadVersions = onLoadRollbackVersions,
             onRollbackTo = onRollbackTo,
             onRetryDownload = onRetryRollback,
             onOpenInstaller = onOpenRollbackInstaller,
             onUninstall = onUninstallForRollback,
-            onInstallHelper = onInstallRollbackHelper,
-            onOpenHelper = onOpenHelperRollback,
             onOpenDownloads = onOpenRollbackDownloads,
-            onUseHelperInstead = onUseHelperForRollback,
+            onRemoveRetiredHelper = onRemoveRetiredHelper,
             onDismiss = { versionSheetFilter = null },
             filter = versionSheetFilter ?: RollbackSheetFilter.ALL,
             backup = rollbackBackup,
@@ -861,6 +854,8 @@ private fun RootSettings(
             // v0.3.21: the in-place way leads the chooser while the bridge
             // can run `pm install -r -d`.
             inPlaceAvailable = inPlaceDowngradeAvailable,
+            // v0.3.22: the retired helper's cleanup card.
+            retiredHelperInstalled = retiredHelperInstalled,
         )
     }
 
