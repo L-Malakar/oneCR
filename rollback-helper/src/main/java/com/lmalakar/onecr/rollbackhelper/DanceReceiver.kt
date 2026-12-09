@@ -83,6 +83,29 @@ class DanceReceiver : BroadcastReceiver() {
                     return
                 }
                 prefs.edit().putString(MainActivity.KEY_STAGE, MainActivity.STAGE_DONE).apply()
+                // v0.3.21: a target OLDER than v0.3.17 has no restore code —
+                // the push and the "tap to restore" notification would be
+                // dead ends, and the "remove the helper" offer would delete
+                // the courier copy a later update's restore still needs. For
+                // those targets: one informative notification instead, and
+                // the helper keeps the backup until the user removes it.
+                val restores = versionAtLeast(
+                    prefs.getString(MainActivity.KEY_VERSION, ""),
+                    0, 3, 17,
+                )
+                if (!restores) {
+                    MainActivity.postNotification(
+                        context,
+                        "Rollback complete — your data backup is kept",
+                        "v" + prefs.getString(MainActivity.KEY_VERSION, "").orEmpty() +
+                            " predates the restore system. The backup stays in Downloads " +
+                            "and inside this helper — updating oneCR to v0.3.20 or newer " +
+                            "restores it automatically.",
+                        MainActivity.EXTRA_SELF_DELETE,
+                        MainActivity.NOTIFY_CLEANUP,
+                    )
+                    return
+                }
                 // v0.3.17: the data courier's return trip — hand the saved
                 // data backup back to the reinstalled oneCR. Path 1 starts
                 // the app with the restore intent directly; Path 2 posts a
@@ -91,7 +114,7 @@ class DanceReceiver : BroadcastReceiver() {
                 // oneCR is idempotent, so whichever path wins, nothing is
                 // restored twice. The helper must stay alive while the
                 // restore reads the archive — the self-cleanup is the
-                // ACTIVITY's job with its 25 s grace, never the receiver's.
+                // ACTIVITY's job with its 60 s grace, never the receiver's.
                 runCatching { MainActivity.restoreIntentFor(context)?.let { context.startActivity(it) } }
                 MainActivity.postRestoreNotification(context)
                 MainActivity.postNotification(
@@ -104,5 +127,21 @@ class DanceReceiver : BroadcastReceiver() {
                 )
             }
         }
+    }
+
+    /** Dotted-version compare mirroring the activity's [targetCanRestore]. */
+    private fun versionAtLeast(version: String?, major: Int, minor: Int, patch: Int): Boolean {
+        if (version.isNullOrBlank()) return false
+        val parts = version.split('.').map { it.trim().toIntOrNull() ?: 0 }
+        val a = intArrayOf(
+            parts.getOrElse(0) { 0 },
+            parts.getOrElse(1) { 0 },
+            parts.getOrElse(2) { 0 },
+        )
+        val b = intArrayOf(major, minor, patch)
+        for (i in 0 until 3) {
+            if (a[i] != b[i]) return a[i] > b[i]
+        }
+        return true
     }
 }
