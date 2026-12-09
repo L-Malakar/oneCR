@@ -228,6 +228,13 @@ class UpdateCoordinator(
 
     // ---- v0.3.16/17: the data lifeline --------------------------------------
 
+    /**
+     * v0.3.20: true when the user EXPLICITLY chose "roll back without a
+     * data backup" and confirmed the data-loss warning — the lifeline gate
+     * steps aside for this one rollback, and nothing else changes.
+     */
+    private var skipRollbackBackup: Boolean = false
+
     private val _backupState = MutableStateFlow<RollbackDataBackup.BackupState>(
         RollbackDataBackup.BackupState.Idle,
     )
@@ -668,6 +675,9 @@ class UpdateCoordinator(
         awaitingHelperInstall = false
         // v0.3.16: the backup lifeline rides along.
         _backupState.value = RollbackDataBackup.BackupState.Idle
+        // v0.3.20: a fresh rollback starts with the backup gate ARMED again —
+        // the previous attempt's "skip" choice never leaks into this one.
+        skipRollbackBackup = false
     }
 
     private suspend fun downloadApk(info: UpdateInfo, rollback: Boolean = false) {
@@ -862,13 +872,17 @@ class UpdateCoordinator(
      * uninstall, one tap away from installing the chosen version.
      * [claimDownload] still keeps a rollback and an update from racing.
      */
-    fun beginRollback(info: UpdateInfo, method: RollbackMethod? = null) {
+    fun beginRollback(info: UpdateInfo, method: RollbackMethod? = null, skipBackup: Boolean = false) {
         // A running download owns the slot — a second confirmation tap (or a
         // different version picked mid-download) must not hijack it.
         if (_download.value is DownloadState.Running) return
         _rollbackTarget.value = info
         _rollbackBlocked.value = null
         _rollbackMethod.value = method
+        // v0.3.20: the user's no-backup decision (warning already confirmed)
+        // rides with THIS rollback only — [clearRollbackState] re-arms the
+        // gate for the next attempt.
+        skipRollbackBackup = skipBackup
         if (claimDownload()) {
             scope.launch {
                 runRollbackDownload(info)
@@ -927,6 +941,14 @@ class UpdateCoordinator(
         val target = _rollbackTarget.value
         if (target == null || !isOlderTarget(target)) {
             // A forward/same-version install deletes nothing — no backup gate.
+            scope.launch { onReady() }
+            return
+        }
+        // v0.3.20: the user explicitly chose and confirmed a backup-less
+        // rollback. Step aside — no archive is created, nothing waits, and
+        // the sheet shows the Skipped warning card instead of a Done one.
+        if (skipRollbackBackup) {
+            _backupState.value = RollbackDataBackup.BackupState.Skipped
             scope.launch { onReady() }
             return
         }
@@ -998,6 +1020,62 @@ class UpdateCoordinator(
         awaitRollbackBackupThen(onReady = { uninstallCurrentVersion() })
     }
 
+    /**
+     * v0.3.20 — the manual restore door. The helper's courier push is the
+     * automatic way a rolled-back install gets its data back, but pushes can
+     * miss (the helper killed between the steps, a ROM that blocked the
+     * background start, Android 13+ where the Downloads sweep cannot read
+     * the orphaned archive). This entry point hands the user the guaranteed
+     * route: pick the `oneCR-data-backup-*.zip` from Downloads through the
+     * SYSTEM FILE PICKER — SAF needs no storage permission on any Android
+     * version — and the archive unpacks into the private directories, the
+     * process restarts, and the app is exactly where the user left it.
+     *
+     * Progress rides the same [backupState] the rollback sheet renders, so
+     * the user sees Creating → Done (or the failure reason) in place.
+     */
+    fun restoreFromPickedBackup(uri: Uri) {
+        _backupState.value = RollbackDataBackup.BackupState.Creating
+        scope.launch {
+            val result = RollbackDataBackup.restoreBackup(appContext, uri)
+            _backupState.value = result.fold(
+                onSuccess = { count ->
+                    // Mirror restorePending's cleanup: mark + delete so a
+                    // later startup sweep never replays the same archive.
+                    runCatching {
+                        val name = queryDisplayName(appContext, uri)
+                        if (name != null) {
+                            RollbackDataBackup.markRestored(appContext, name)
+                            RollbackDataBackup.deleteBackupQuietly(appContext, name)
+                        }
+                    }
+                    RollbackDataBackup.restartProcess(appContext)
+                    RollbackDataBackup.BackupState.Done(
+                        "restored $count file(s) from your picked backup",
+                    )
+                },
+                onFailure = {
+                    RollbackDataBackup.BackupState.Failed(
+                        it.message ?: "the picked file is not a readable oneCR data backup",
+                    )
+                },
+            )
+        }
+    }
+
+    /** Best-effort display name of a SAF-picked document (for the marker). */
+    private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+
     // ------------------------------------------------------------------
     // v0.3.13 — the rollback ways
     // ------------------------------------------------------------------
@@ -1026,8 +1104,10 @@ class UpdateCoordinator(
             return
         }
         // The backup gate already ran (awaitRollbackBackupThen); if it
-        // failed, the destructive hand-off must not happen either.
+        // failed, the destructive hand-off must not happen either. A
+        // user-confirmed Skipped choice (v0.3.20) is an explicit pass.
         if (_backupState.value !is RollbackDataBackup.BackupState.Done &&
+            _backupState.value !is RollbackDataBackup.BackupState.Skipped &&
             isOlderTarget(target)
         ) {
             _download.value = DownloadState.Failed(
