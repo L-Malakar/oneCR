@@ -30,6 +30,35 @@ Conventional-commits style, e.g. `feat(recorder): ...`, `fix(build): ...`, `docs
 3. CI must pass (`assembleDebug`, `assembleRelease`, `test`).
 4. Describe device testing you performed (model, Android version, what you verified) — audio behavior is device-specific, so this matters.
 
+## Release checklist — every release, no exceptions
+
+Run this list top to bottom when moving to a new version. Every item has
+bitten once; several have bitten twice.
+
+1. **`gradle.properties`**: bump `VERSION_NAME` and `VERSION_CODE`
+   (versionCode must stay above every version a rollback can target).
+2. **README.md — the download button** (top of the page): the
+   `<a href=".../releases/download/<ver>/oneCR-v<ver>.apk">` link AND the
+   shield badge text/alt must both name the NEW version. Then sweep the rest
+   of the file: the `version-<ver>` badge, the "Installing a prebuilt APK"
+   versionCode note and the `certutil -hashfile oneCR-v<ver>.apk SHA256`
+   line, the "What changed in v<ver>?" FAQ entry (NEW one on top), the
+   rollback data-backup support table, and the Releases housekeeping note.
+   **The GitHub main README is the release's face — a stale download button
+   is a release bug.**
+3. **CHANGELOG.md**: new `## [<version>] — <date>` section on top.
+4. **docs/release-notes/**: keep ONLY the latest release's `.md` (it is the
+   GitHub release body) — delete the previous one.
+5. **Build**: `:app:assembleRelease` (the rollback helper module was
+   retired in v0.3.22 — there is no helper APK any more).
+6. **Tests**: `./gradlew test` must pass.
+7. **Package**: the main APK, the source zip (clean tree, no
+   `.signing/`/`build/`/`local.properties`), `SHA256SUMS-v<ver>.txt` and the
+   release description copied from `docs/release-notes/`.
+8. **Verify before publishing**: open the built APK's metadata
+   (versionName/versionCode), confirm the source zip's README shows the new
+   download button, and confirm `docs/release-notes/` has exactly one file.
+
 ## CI troubleshooting
 
 **Every Linux build fails with exit code 126 (`./gradlew: Permission denied`)?**
