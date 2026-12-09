@@ -81,11 +81,15 @@
         android:maxSdkVersion="32" />
 
     <!--
-        Package visibility (no QUERY_ALL_PACKAGES): only the Shizuku bridge and the
-        fixed VoIP allowlist are visible to package queries.
+        Package visibility (no QUERY_ALL_PACKAGES): only the Shizuku bridge, the
+        fixed VoIP allowlist and the RETIRED rollback helper are visible to
+        package queries. v0.3.22: the helper app no longer ships, but a device
+        that ran v0.3.13–v0.3.21 may still carry it — the visibility entry is
+        what lets the rollback sheet offer its one-tap removal.
     -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.lmalakar.onecr.rollbackhelper" />
         <package android:name="com.whatsapp" />
         <package android:name="com.facebook.orca" />
         <package android:name="org.telegram.messenger" />
