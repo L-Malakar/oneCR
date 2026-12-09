@@ -31,6 +31,19 @@ import java.util.concurrent.Executors
  * single tap of its own beyond Android's own confirmation dialogs, and
  * initiates its own uninstall when the rollback has landed.
  *
+ * v0.3.21 (helper v1.5) — two changes to the dance:
+ *
+ *  - the install step runs through the PackageInstaller SESSION API (the
+ *    APK bytes go straight into the system's staging area): no content-URI
+ *    grant race, no resolver lottery — the "App not found" failure the user
+ *    reported cannot happen there anymore (ACTION_INSTALL_PACKAGE stays as
+ *    the fallback);
+ *  - when the target version predates v0.3.17 it has no restore code, so
+ *    the helper no longer pretends to push the backup into it: the courier
+ *    copy STAYS (here + the Downloads mirror) and the status line explains
+ *    that updating to v0.3.20+ restores it automatically. The self-delete
+ *    offer waits for the user instead of firing on its own.
+ *
  * The dance this performs (the ONLY way Android allows a downgrade):
  *
  *  1. oneCR downloads the old version's APK into the public Downloads
@@ -116,6 +129,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
+        // v0.3.21 (helper v1.5): the session receiver pushes install-status
+        // text into THIS activity's status line while it is alive.
+        InstallStatusReceiver.statusListener = { text -> status = text }
 
         // v0.3.16: the dance survives process death — a fresh process reads
         // the persisted stage before trusting the launch extras.
@@ -186,8 +202,37 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (InstallStatusReceiver.statusListener != null) {
+            InstallStatusReceiver.statusListener = null
+        }
         io.shutdown()
         super.onDestroy()
+    }
+
+    /**
+     * v0.3.21: can the version being installed actually READ a data backup
+     * back? The restore pipeline (the launch-intent push oneCR handles) only
+     * exists from v0.3.17 up — anything older opens the push intent and
+     * ignores it. For those targets the helper does NOT pretend to restore:
+     * it keeps the courier copy alive (its own storage + the Downloads
+     * mirror) and explains the real lifeline — a later update to v0.3.20+
+     * restores the kept backup automatically (the DanceReceiver's replay).
+     */
+    private fun targetCanRestore(): Boolean = versionAtLeast(targetVersion, 0, 3, 17)
+
+    private fun versionAtLeast(version: String?, major: Int, minor: Int, patch: Int): Boolean {
+        if (version.isNullOrBlank()) return false
+        val parts = version.split('.').map { it.trim().toIntOrNull() ?: 0 }
+        val a = intArrayOf(
+            parts.getOrElse(0) { 0 },
+            parts.getOrElse(1) { 0 },
+            parts.getOrElse(2) { 0 },
+        )
+        val b = intArrayOf(major, minor, patch)
+        for (i in 0 until 3) {
+            if (a[i] != b[i]) return a[i] > b[i]
+        }
+        return true
     }
 
     // ------------------------------------------------------------------
@@ -487,8 +532,28 @@ class MainActivity : Activity() {
      * leave the data stranded behind the notification fallback. Up to five
      * attempts, 1.2 s apart, while oneCR IS installed but the launcher
      * intent is not resolvable yet.
+     *
+     * v0.3.21: a target OLDER than v0.3.17 has no restore code — the push
+     * would be ignored and the self-uninstall would throw the courier copy
+     * away (the one copy a later update's automatic restore needs). For
+     * those targets the helper STAYS, keeps the backup (its storage + the
+     * Downloads mirror), and says exactly when the data comes back. The
+     * user can still remove the helper by hand once their data is back.
      */
     private fun selfDeleteOnce() {
+        if (!targetCanRestore()) {
+            status = "v${targetVersion.orEmpty()} is installed — the rollback is done. " +
+                "This version cannot load the data backup (it predates the restore " +
+                "system), so the backup STAYS saved: here inside the helper and as " +
+                "oneCR-data-backup.zip in Downloads. When you update oneCR to v0.3.20 " +
+                "or newer, your data restores automatically — keep this helper until " +
+                "then."
+            steps = ""
+            // Re-arm so a re-open never auto-uninstalls either.
+            selfDeleteRequested = false
+            restorePushed = true
+            return
+        }
         pushDataBackupBack(attempt = 1)
         if (selfDeleteRequested) return
         selfDeleteRequested = true
@@ -547,6 +612,15 @@ class MainActivity : Activity() {
      * precise installer action, not a resolver lottery where a market app
      * could answer "App not found") carrying EXTRA_RETURN_RESULT, so the
      * dance LEARNS what the installer did instead of firing blind.
+     *
+     * v0.3.21 (helper v1.5): the DEFAULT route is the PackageInstaller
+     * SESSION API — the helper writes the APK bytes straight into the
+     * system's staging session and commits. No content URI to read through
+     * a grant that can race, no resolver that can answer "App not found",
+     * no provider that has to outlive anything. The confirm dialog comes
+     * back through [InstallStatusReceiver]; the ACTION_INSTALL_PACKAGE
+     * intent stays as the fallback for the rare ROM without a working
+     * session installer.
      */
     private fun openInstallerWithRetry(firstAttempt: Boolean) {
         val file = apkFile
@@ -568,6 +642,12 @@ class MainActivity : Activity() {
             // install step is moot; the cleanup path takes over on the next
             // continueDance().
             continueDance()
+            return
+        }
+        if (commitViaSession(file)) {
+            status = "Installing v${targetVersion.orEmpty()} — confirm it and oneCR " +
+                "is back on the older version. Your data restores automatically afterwards."
+            steps = ""
             return
         }
         try {
@@ -593,6 +673,38 @@ class MainActivity : Activity() {
                 refreshUi()
             }
         }
+    }
+
+    /**
+     * v0.3.21: writes the saved APK into a fresh PackageInstaller session
+     * and commits it. TRUE when the session was created and committed — the
+     * user's confirm dialog then arrives via [InstallStatusReceiver]. Any
+     * failure (no session support, storage hiccup, ROM refusing the mode)
+     * returns false and the caller falls back to ACTION_INSTALL_PACKAGE.
+     */
+    private fun commitViaSession(file: File): Boolean = try {
+        val installer = packageManager.packageInstaller
+        val params = android.content.pm.PackageInstaller.SessionParams(
+            android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL,
+        )
+        val sessionId = installer.createSession(params)
+        val session = installer.openSession(sessionId)
+        try {
+            val out = session.openWrite("oneCR-rollback.apk", 0, file.length())
+            try {
+                file.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                session.fsync(out)
+            } finally {
+                out.close()
+            }
+            val receiver = InstallStatusReceiver()
+            session.commit(receiver.statusPendingIntent(this, sessionId).intentSender)
+        } finally {
+            session.close()
+        }
+        true
+    } catch (e: Exception) {
+        false
     }
 
     /** The final step — the helper's own uninstall dialog (v0.3.15). */
