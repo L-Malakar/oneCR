@@ -104,6 +104,12 @@ data class RollbackProgressUi(
     val done: Boolean,
     val failed: Boolean,
     val message: String,
+    /**
+     * v0.3.21: overrides the running card's "Downloading…" line — the
+     * in-place way's privileged step is an INSTALL, not a download, and
+     * the card must say so ("Installing v0.3.7 in place…").
+     */
+    val statusLine: String? = null,
 )
 
 /** Why the system installer would refuse the rollback, v0.3.12. */
@@ -185,8 +191,13 @@ enum class RollbackSheetFilter { ALL, NEWER_ONLY, OLDER_ONLY }
  * (Android's "App not installed"), so the sheet stops offering it.
  * v0.3.17: the BRIDGE way is gone too (the user asked) — the HELPER way is
  * the Recommended route, and both remaining ways take the data backup first.
+ * v0.3.21: IN_PLACE returns as the LEAD option whenever a privilege bridge
+ * is healthy — the v0.3.20 report ("the backup zip cannot load in the old
+ * version") is the case no uninstall-first way can ever cover (a build
+ * without restore code has no reader for the zip), and the in-place shell
+ * downgrade needs no restore at all: nothing is uninstalled, nothing moves.
  */
-enum class RollbackMethodUi { HELPER, MANUAL }
+enum class RollbackMethodUi { IN_PLACE, HELPER, MANUAL }
 
 /**
  * A rollback Android will refuse in place (older versionCode, or a different
@@ -296,6 +307,14 @@ fun RollbackSheet(
      * helper's automatic push never reached the (re)installed app.
      */
     onRestoreBackupFile: () -> Unit = {},
+    // ---- v0.3.21 ----
+    /**
+     * True while the shell bridge can run the in-place downgrade (`pm
+     * install -r -d`) — the chooser then LEADS with "In place — keeps
+     * everything" (no uninstall, no restore, any old version). Refreshed
+     * on every resume; a stale true falls back to the helper dance.
+     */
+    inPlaceAvailable: Boolean = false,
 ) {
     // The list loads itself the first time the sheet opens (and stays cached
     // in the coordinator afterwards — re-opening never re-fetches).
@@ -343,9 +362,13 @@ fun RollbackSheet(
 
     // v0.3.13: the way-chooser state — only for targets Android refuses.
     var choosingMethod by remember { mutableStateOf<RollbackVersionUi?>(null) }
-    // v0.3.17: the helper is THE recommended way (the bridge is gone) — the
-    // chooser starts on it.
-    var chosenMethod by remember { mutableStateOf(RollbackMethodUi.HELPER) }
+    // v0.3.17: the helper was THE recommended way. v0.3.21: the in-place
+    // downgrade leads whenever the bridge can run it — it is the only way
+    // that never uninstalls (and the only one that works with pre-restore-
+    // code targets); the helper stays the recommended route without a bridge.
+    var chosenMethod by remember(inPlaceAvailable) {
+        mutableStateOf(if (inPlaceAvailable) RollbackMethodUi.IN_PLACE else RollbackMethodUi.HELPER)
+    }
 
     // v0.3.12: the release whose notes the More button opened.
     var notesFor by remember { mutableStateOf<RollbackVersionUi?>(null) }
@@ -375,6 +398,7 @@ fun RollbackSheet(
             version = chosen,
             currentVersion = currentVersion,
             skipBackupInitially = skipBackupChosen,
+            inPlaceAvailable = inPlaceAvailable,
             onSkipBackupChange = { skipBackupChosen = it },
             onCancel = {
                 pending = null
@@ -388,6 +412,7 @@ fun RollbackSheet(
             version = chosen,
             currentVersion = currentVersion,
             skipBackup = skipBackupChosen,
+            inPlaceAvailable = inPlaceAvailable,
             backupUnsupported = !chosen.isNewer && !chosen.isCurrent &&
                 !RollbackSupport.supportsDataBackup(chosen.version),
             onCancel = {
@@ -439,6 +464,7 @@ fun RollbackSheet(
             currentVersion = currentVersion,
             selected = chosenMethod,
             skipBackup = skipBackupChosen,
+            inPlaceAvailable = inPlaceAvailable,
             onSelect = { chosenMethod = it },
             onCancel = {
                 choosingMethod = null
@@ -1057,8 +1083,10 @@ private fun RollbackProgressCard(
                     Spacer(modifier = Modifier.size(8.dp))
                     // v0.3.12: the bar names its version — six simultaneous
                     // candidates above it make "Downloading…" ambiguous.
+                    // v0.3.21: the in-place way's step is an INSTALL, not a
+                    // download — the statusLine override says exactly that.
                     Text(
-                        text = when (val v = progress.version) {
+                        text = progress.statusLine ?: when (val v = progress.version) {
                             null -> if (pct != null) "Downloading… ${(pct * 100).toInt()}%" else "Downloading…"
                             else -> if (pct != null) "Downloading v$v… ${(pct * 100).toInt()}%" else "Downloading v$v…"
                         },
@@ -1354,11 +1382,15 @@ private fun RollbackBlockedCard(
  * v0.3.13: warning one of two — the way chooser. Shown right after the
  * final rollback confirmation when the target is OLDER than the installed
  * build (Android refuses that install outright, so an uninstall is coming
- * no matter what; the user picks who runs it). The two ways mirror the
- * coordinator's RollbackMethod and exist so each can be tested in turn.
- * v0.3.14: the direct-install test option is gone — it could only fail.
- * v0.3.20: when the user chose the no-backup route, both descriptions drop
- * the backup promise and the dialog opens with the data-loss line.
+ * no matter what; the user picks who runs it). v0.3.14: the direct-install
+ * test option is gone — it could only fail. v0.3.20: when the user chose
+ * the no-backup route, both descriptions drop the backup promise and the
+ * dialog opens with the data-loss line.
+ *
+ * v0.3.21: the IN_PLACE way leads whenever the shell bridge can run it —
+ * the ONE rollback with no uninstall (an update in reverse): the data
+ * never moves, so even a pre-restore-code target keeps everything. The
+ * helper stays the recommended route without a bridge.
  */
 @Composable
 private fun RollbackMethodChooserDialog(
@@ -1366,20 +1398,37 @@ private fun RollbackMethodChooserDialog(
     currentVersion: String,
     selected: RollbackMethodUi,
     skipBackup: Boolean,
+    inPlaceAvailable: Boolean,
     onSelect: (RollbackMethodUi) -> Unit,
     onCancel: () -> Unit,
     onContinue: () -> Unit,
 ) {
-    // v0.3.17: two ways — the user asked the bridge ("Automatic — keeps your
-    // data") gone. The HELPER way is the RECOMMENDED route: it is the most
-    // automatic one AND the only one that brings the data backup back into
-    // the reinstalled app on its own. EVERY way takes the data backup before
-    // anything is deleted — unless the user explicitly skipped it (v0.3.20).
+    // v0.3.17: two ways; v0.3.21: three. The descriptions stay honest per
+    // way: the in-place row never promises a restore (there is none to do)
+    // and the uninstall-first rows keep the v0.3.20 backup wording.
     val options = buildList {
+        if (inPlaceAvailable) {
+            add(
+                Triple(
+                    RollbackMethodUi.IN_PLACE,
+                    "In place — keeps everything (Recommended)",
+                    "The privilege bridge is connected, so Android itself installs " +
+                        "v${version.version} OVER the current build without uninstalling — " +
+                        "an update in reverse. Recordings, settings and logs simply stay " +
+                        "where they are; nothing is uninstalled and nothing is restored. " +
+                        "Works with every older version, even ones without the restore " +
+                        "system. A backup is still written quietly as insurance.",
+                ),
+            )
+        }
         add(
             Triple(
                 RollbackMethodUi.HELPER,
-                "Helper app (Recommended)",
+                if (inPlaceAvailable) {
+                    "Helper app"
+                } else {
+                    "Helper app (Recommended)"
+                },
                 if (skipBackup) {
                     "A tiny companion app is installed first (bundled — no download). It saves " +
                         "the APK, uninstalls oneCR and opens the v${version.version} installer by " +
@@ -1388,7 +1437,8 @@ private fun RollbackMethodChooserDialog(
                     "A tiny companion app is installed first (bundled — no download). It saves " +
                         "the APK AND your data backup, uninstalls oneCR, opens the " +
                         "v${version.version} installer by itself and hands your data back when " +
-                        "the older version is in — the backup restores automatically."
+                        "the older version is in — the backup restores automatically (v0.3.17+ " +
+                        "targets; older targets keep the backup for a later update)"
                 },
             ),
         )
@@ -1406,7 +1456,8 @@ private fun RollbackMethodChooserDialog(
                         "is written next to it. oneCR offers the uninstall right here; " +
                         "afterwards you tap the oneCR-v${version.version}.apk notification or " +
                         "the file in Downloads to install. The backup restores automatically " +
-                        "once the older version is running."
+                        "once the older version is running (v0.3.17+ targets; older targets " +
+                        "keep the backup for a later update)"
                 },
             ),
         )
@@ -1418,8 +1469,14 @@ private fun RollbackMethodChooserDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "v${version.version} is older than your v$currentVersion, so oneCR must be " +
-                        "uninstalled before Android accepts it. Pick who handles that:",
+                    if (inPlaceAvailable) {
+                        "v${version.version} is older than your v$currentVersion. The bridge can " +
+                            "install it WITHOUT the uninstall — or you can pick an " +
+                            "uninstall-first way:"
+                    } else {
+                        "v${version.version} is older than your v$currentVersion, so oneCR must be " +
+                            "uninstalled before Android accepts it. Pick who handles that:"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 4.dp),
@@ -1492,6 +1549,7 @@ private fun RollbackWarningDialog(
     version: RollbackVersionUi,
     currentVersion: String,
     skipBackupInitially: Boolean,
+    inPlaceAvailable: Boolean,
     onSkipBackupChange: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onContinue: () -> Unit,
@@ -1515,6 +1573,20 @@ private fun RollbackWarningDialog(
                         "Rolling back re-introduces bugs fixed since then. Anything written " +
                             "by newer versions — settings, logs, recordings — may not survive.",
                     )
+                    // v0.3.21: the in-place way is the answer to the case
+                    // below — it uninstalls nothing, so the pre-restore-code
+                    // target keeps its data with no restore involved.
+                    if (inPlaceAvailable) {
+                        Text(
+                            "Good news: the privilege bridge is connected, so the " +
+                                "IN-PLACE way can install v${version.version} WITHOUT " +
+                                "uninstalling — your data simply stays where it is, " +
+                                "on this and every older version. Pick it in the next step.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                     if (unsupported) {
                         Text(
                             if (RollbackSupport.supportsRestorePush(version.version)) {
@@ -1525,8 +1597,11 @@ private fun RollbackWarningDialog(
                             } else {
                                 "v${version.version} cannot restore a data backup at all — it " +
                                     "predates the restore system. The backup is still created and " +
-                                    "kept in Downloads as a manual lifeline, but THIS version " +
-                                    "starts empty: recordings, settings and logs do not come back."
+                                    "kept in Downloads (and inside the helper) as a lifeline, " +
+                                    "but an uninstall-first way leaves THIS version empty: " +
+                                    "recordings, settings and logs do not come back until you " +
+                                    "update to v0.3.20 or newer — which restores the backup " +
+                                    "automatically."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
@@ -1540,11 +1615,20 @@ private fun RollbackWarningDialog(
                     // is the ONE way out of that contract.)
                     if (!unsupported) {
                         Text(
-                            "You will pick HOW in the next step. Both ways uninstall oneCR first " +
-                                "(Android refuses an older versionCode otherwise) — and BOTH take " +
-                                "a complete data backup BEFORE anything is deleted. When the " +
-                                "older version is running again, oneCR finds the backup and " +
-                                "restores everything automatically.",
+                            if (inPlaceAvailable) {
+                                "You will pick HOW in the next step. The in-place way uninstalls " +
+                                    "nothing; the helper and manual ways uninstall oneCR first " +
+                                    "(Android refuses an older versionCode otherwise) and take " +
+                                    "a complete data backup BEFORE anything is deleted — when " +
+                                    "the older version is running again, oneCR finds the backup " +
+                                    "and restores everything automatically."
+                            } else {
+                                "You will pick HOW in the next step. Both ways uninstall oneCR first " +
+                                    "(Android refuses an older versionCode otherwise) — and BOTH take " +
+                                    "a complete data backup BEFORE anything is deleted. When the " +
+                                    "older version is running again, oneCR finds the backup and " +
+                                    "restores everything automatically."
+                            },
                         )
                     }
                 } else {
@@ -1567,8 +1651,13 @@ private fun RollbackWarningDialog(
                             onCheckedChange = { onSkipBackupChange(it) },
                         )
                         Text(
-                            "Don't create a data backup — delete everything " +
-                                "(I understand nothing comes back)",
+                            if (inPlaceAvailable) {
+                                "For the uninstall-first ways: don't create a data " +
+                                    "backup — delete everything (nothing comes back)"
+                            } else {
+                                "Don't create a data backup — delete everything " +
+                                    "(I understand nothing comes back)"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (skipBackupInitially) {
                                 MaterialTheme.colorScheme.error
@@ -1604,6 +1693,7 @@ private fun RollbackConfirmDialog(
     currentVersion: String,
     skipBackup: Boolean,
     backupUnsupported: Boolean,
+    inPlaceAvailable: Boolean,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -1625,6 +1715,17 @@ private fun RollbackConfirmDialog(
                         "You are about to download oneCR v${version.version} and replace your " +
                             "v$currentVersion with it. This cannot be undone automatically.",
                     )
+                    // v0.3.21: the in-place way needs no scary framing — the
+                    // data never moves. Say so next to the way the user is
+                    // about to pick in the chooser that follows.
+                    if (inPlaceAvailable) {
+                        Text(
+                            "The recommended IN-PLACE way does this without uninstalling — " +
+                                "your recordings, settings and logs simply stay.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (skipBackup) {
                         Text(
                             "NO data backup will be created. Uninstalling oneCR deletes every " +
@@ -1637,12 +1738,16 @@ private fun RollbackConfirmDialog(
                     }
                     // v0.3.20 item 6: the target cannot load a data backup
                     // back in — the warning from the first dialog stays in
-                    // front of the final tap too.
+                    // front of the final tap too. v0.3.21: the line now ends
+                    // with the lifeline — the update that eventually follows
+                    // restores the kept backup automatically.
                     if (backupUnsupported && !skipBackup) {
                         Text(
                             "v${version.version} cannot restore a data backup completely — " +
-                                "the archive is still created and kept in Downloads, but THIS " +
-                                "version starts without your recordings, settings and logs.",
+                                "the archive is still created and kept (Downloads + the " +
+                                "helper), but an uninstall-first way leaves THIS version " +
+                                "without your recordings, settings and logs until you " +
+                                "update to v0.3.20 or newer, which restores it automatically.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                             fontWeight = FontWeight.SemiBold,
