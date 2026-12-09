@@ -194,6 +194,10 @@ fun OneCRApp(container: AppContainer) {
     val rollbackBlockedRaw by container.updateCoordinator.rollbackBlocked.collectAsState()
     val rollbackMethodRaw by container.updateCoordinator.rollbackMethod.collectAsState()
     val helperInstalled by container.updateCoordinator.helperInstalled.collectAsState()
+    // v0.3.21: the in-place downgrade's availability — the way-chooser leads
+    // with it while the privilege bridge can run `pm install -r -d`.
+    val inPlaceDowngradeAvailable by container.updateCoordinator
+        .inPlaceDowngradeAvailable.collectAsState()
     val updateDownloadState by container.updateCoordinator.download.collectAsState()
 
     // v0.3.16/17: the data lifeline, mapped for the sheets (the feature
@@ -276,14 +280,20 @@ fun OneCRApp(container: AppContainer) {
     }
     val rollbackProgressUi = rollbackTarget?.let { target ->
         val running = updateDownloadState as? DownloadState.Running
+        // v0.3.21: the in-place step rides the same card with a status line
+        // that says INSTALL, not download — no bytes move during it.
+        val installing = updateDownloadState as? DownloadState.InstallingInPlace
         RollbackProgressUi(
-            version = running?.versionName ?: target.versionName,
-            running = updateDownloadState is DownloadState.Running,
+            version = running?.versionName ?: installing?.versionName ?: target.versionName,
+            running = updateDownloadState is DownloadState.Running || installing != null,
             bytes = running?.bytes ?: 0L,
             totalBytes = running?.totalBytes,
             done = updateDownloadState is DownloadState.Done,
             failed = updateDownloadState is DownloadState.Failed,
             message = (updateDownloadState as? DownloadState.Failed)?.message.orEmpty(),
+            statusLine = installing?.let {
+                "Installing v${it.versionName} in place — nothing is deleted…"
+            },
         )
     }
     val rollbackBlockedUi = rollbackBlockedRaw?.let { blocked ->
@@ -616,6 +626,9 @@ fun OneCRApp(container: AppContainer) {
                         onRestoreBackupFile = {
                             restoreBackupPicker.launch(arrayOf("application/zip"))
                         },
+                        // v0.3.21: the in-place way leads the chooser while
+                        // the bridge can run `pm install -r -d`.
+                        inPlaceDowngradeAvailable = inPlaceDowngradeAvailable,
                         rollbackBackup = backupUi,
                         onUninstallApp = container.updateCoordinator::uninstallCurrentVersion,
                         // v0.3.15: the Danger zone's factory reset — wipes all
@@ -875,6 +888,9 @@ fun OneCRApp(container: AppContainer) {
             onRestoreBackupFile = {
                 restoreBackupPicker.launch(arrayOf("application/zip"))
             },
+            // v0.3.21: the in-place way leads the chooser while the bridge
+            // can run `pm install -r -d`.
+            inPlaceAvailable = inPlaceDowngradeAvailable,
             // v0.3.18: the Android 8–9 storage grant — the same lift the
             // Settings sheet gets, for rollbacks started from the update
             // page's "Other versions".
@@ -927,16 +943,19 @@ private fun RollbackVersionUi.toUpdateInfo() = UpdateInfo(
     publishedAt = publishedAt,
 )
 
-// v0.3.13 — the rollback way's two-way mapping between :app's coordinator
+// v0.3.13 — the rollback way's mapping between :app's coordinator
 // enum and the feature module's UI enum (no reverse dependency).
+// v0.3.21: IN_PLACE joins (the in-place shell downgrade).
 
 private fun RollbackMethod?.toUiMethod(): RollbackMethodUi? = when (this) {
+    RollbackMethod.IN_PLACE -> RollbackMethodUi.IN_PLACE
     RollbackMethod.HELPER -> RollbackMethodUi.HELPER
     RollbackMethod.MANUAL -> RollbackMethodUi.MANUAL
     null -> null
 }
 
 private fun RollbackMethodUi?.toCoordinatorMethod(): RollbackMethod? = when (this) {
+    RollbackMethodUi.IN_PLACE -> RollbackMethod.IN_PLACE
     RollbackMethodUi.HELPER -> RollbackMethod.HELPER
     RollbackMethodUi.MANUAL -> RollbackMethod.MANUAL
     null -> null
