@@ -36,8 +36,13 @@ android {
         // v1.4 (v0.3.20): mirrors the courier zip into public Downloads after
         // the rollback lands (the second lifeline), retries the restore push
         // and stays alive 60 s so a large restore finishes first.
-        versionCode = 5
-        versionName = "1.4"
+        // v1.5 (v0.3.21): installs the saved APK through a PackageInstaller
+        // session (no content-URI grant race, no resolver — the "App not
+        // found" class of failure is gone), and for pre-v0.3.17 targets it
+        // keeps the courier copy alive instead of self-deleting (the later
+        // update's automatic restore needs it).
+        versionCode = 6
+        versionName = "1.5"
         resourceConfigurations += listOf("en")
     }
 
