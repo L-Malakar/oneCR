@@ -10,14 +10,14 @@
 
 Your calls never leave your phone. No accounts, no cloud, no telemetry — just a clean recording library with local whisper.cpp transcription and llama.cpp summaries.
 
-<a href="https://github.com/L-Malakar/oneCR/releases/download/0.3.19/oneCR-v0.3.19.apk">
-<img src="https://img.shields.io/badge/Download-oneCR%20v0.3.19%20APK-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download oneCR v0.3.19 APK" />
+<a href="https://github.com/L-Malakar/oneCR/releases/download/0.3.20/oneCR-v0.3.20.apk">
+<img src="https://img.shields.io/badge/Download-oneCR%20v0.3.20%20APK-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download oneCR v0.3.20 APK" />
 </a>
 
 [![Build status](https://github.com/L-Malakar/oneCR/actions/workflows/android.yml/badge.svg)](https://github.com/L-Malakar/oneCR/actions/workflows/android.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%208%2B%20%28arm64%29-green)](README.md)
-[![Version](https://img.shields.io/badge/version-0.3.19-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.20-orange)](CHANGELOG.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 </div>
@@ -53,8 +53,8 @@ Your calls never leave your phone. No accounts, no cloud, no telemetry — just 
 | **What's new as GitHub renders it** — release notes in the update page are real markdown now: headings, bold/italic, links, lists, code blocks — with a Read more / Show less control so long notes never dump a wall of text at once | **v0.3.10** |
 | **Rate-limit-proof checks with a 30 s budget** — a quota-free ATOM feed supplies the version and the full notes when the REST API is throttled; the whole chain fails fast instead of serial-timeouting for ~100 s | **v0.3.10** |
 | **A check that never gives up early** — the updater queries five sources before conceding (API latest → API list → the releases ATOM feed → CDN latest page → CDN releases page), survives `/releases/latest`'s draft/prerelease/stale-404 blind spots, and tells the truth about why a check failed: "no published release" is no longer mislabeled as a network error | **v0.3.8 / v0.3.10** |
-| **Roll back oneCR without losing a byte** — Settings → Version carries two clean pages: **Update oneCR** (only newer releases) and **Roll back oneCR** (only older ones), each row one color-coded action plus an ⓘ-style markdown notes button; a downgrade offers **Helper app (Recommended)** (bundled, no icon, grant → Uninstall → Install with no other taps, self-cleans) or the **Manual** Downloads route — both archive all app data into Downloads BEFORE anything is deleted, and the helper COURIERS that archive back into the reinstalled app so **the data restores automatically** and the app restarts into your recordings; a failed backup stops the rollback; every destructive rollback ends with the phone's own identity check — and the backup write works on every supported Android version (v0.3.18 asked for the Android 8–9 storage grant; v0.3.19 fixed the "no current ZIP entry" crash that killed the backup everywhere else) | **v0.3.11–v0.3.19** |
-| **Skip on your terms — or not at all** — the update page's **Do not remind me again** checkbox silences update announcements for the version you run (manual checks still answer), and Settings → Version's **Auto Remind** switch flips it back on any time; the update-available page never opens when you are already on the newest release; **Later** probes GitHub first: a still-published version skips, a **pulled** version locks the app into a forced choice — **delete** oneCR with all its data (three warnings) or **update** to any still-available release, newest or old, via the **Other versions** catalog; Settings → Version's **Update oneCR** row goes dull and unclickable while no newer release is known | **v0.3.14–v0.3.19** |
+| **Roll back oneCR without losing a byte** — Settings → Version carries two clean pages: **Update oneCR** (only newer releases) and **Roll back oneCR** (only older ones), each row one color-coded action plus an ⓘ-style markdown notes button; a downgrade offers **Helper app (Recommended)** (bundled, no icon, grant → Uninstall → Install with no other taps, self-cleans) or the **Manual** Downloads route — both archive all app data into Downloads BEFORE anything is deleted, and the helper COURIERS that archive back into the reinstalled app so **the data restores automatically** and the app restarts into your recordings; a failed backup stops the rollback; every destructive rollback ends with the phone's own identity check — and the backup write works on every supported Android version (v0.3.18 asked for the Android 8–9 storage grant; v0.3.19 fixed the "no current ZIP entry" crash that killed the backup everywhere else) | **v0.3.11–v0.3.20** |
+| **Skip on your terms — or not at all** — the update page's **Do not remind me again** checkbox silences update announcements for the version you run (manual checks still answer), and Settings → Version's **Auto Remind** switch flips it back on any time; the update-available page never opens when you are already on the newest release; **Later** probes GitHub first: a still-published version skips, a **pulled** version locks the app into a forced choice — **delete** oneCR with all its data (three warnings) or **update** to any still-available release, newest or old, via the **Other versions** catalog; Settings → Version's **Update oneCR** row goes dull and unclickable while no newer release is known | **v0.3.14–v0.3.20** |
 | **A red Danger zone with verified teeth** — Settings → Danger zone wears the error color end to end; **Reset oneCR** wipes every byte of data and restarts the app fresh (three warnings, then the phone verifies you); **Uninstall oneCR** removes the app entirely — and both, plus the rollback's forced uninstall and the discontinued page's delete, end with Android's "Verify it's you" sheet (fingerprint, face, PIN, pattern or password) proving the device's main user is deciding | **v0.3.15** |
 | **One design system, enforced** — shared kind/pill chips, icon tiles, section headers and sub-page headers promoted to `core/designsystem`; every screen draws the same shapes instead of four drifting private copies | **v0.3.11** |
 | **A wire protocol that matches adbd** — the embedded-ADB codec verified against the AOSP sources: little-endian `amessage`, `magic = command ^ 0xffffffff`, checksum semantics per `A_VERSION_SKIP_CHECKSUM`, the correct `_adb-tls-*` mDNS types; SPAKE2, the pairing header, HKDF and the TLS exporter label verified byte-exact against BoringSSL and `pairing_connection.cpp`; socket leaks on every failure path closed | **v0.3.9** |
@@ -118,9 +118,35 @@ Grab `oneCR-v<version>.apk` from [Releases](https://github.com/L-Malakar/oneCR/r
 1. **Android 8.0 or newer is required to install** (API 26+). The embedded-ADB privilege bridge needs **Android 11+** — the app checks that at runtime and shows a clear message, instead of refusing to install.
 2. Allow **"Install unknown apps"** for the browser/file manager you install from (Settings → Apps → Special access → Install unknown apps).
 3. Download the APK with a **browser**, not a chat app — WhatsApp/Telegram re-encode or truncate APK attachments, which really does produce a "problem parsing the package" error. Check the file size against the release page before installing.
-4. **Updating from v0.3.x:** installs in place — the release keystore is stable from v0.3.0 onward (and versionCode 27 is higher). **Updating from v0.2.x or earlier:** that keystore was rotated at v0.3.0 (the previous one was lost with the build machine), so Android refuses an in-place update once — uninstall the old version first, then install v0.3.19. If you build from source with your own `.signing/` folder, updates install in place instead. From v0.3.4 on, the app's built-in updater can carry you to every future release by itself.
-5. Verify the download if the installer says the package is corrupt: compare the file's SHA-256 with the one printed on the release page (`certutil -hashfile oneCR-v0.3.19.apk SHA256` on Windows). A truncated download is the most common cause of that error.
+4. **Updating from v0.3.x:** installs in place — the release keystore is stable from v0.3.0 onward (and versionCode 28 is higher). **Updating from v0.2.x or earlier:** that keystore was rotated at v0.3.0 (the previous one was lost with the build machine), so Android refuses an in-place update once — uninstall the old version first, then install v0.3.20. If you build from source with your own `.signing/` folder, updates install in place instead. From v0.3.4 on, the app's built-in updater can carry you to every future release by itself.
+5. Verify the download if the installer says the package is corrupt: compare the file's SHA-256 with the one printed on the release page (`certutil -hashfile oneCR-v0.3.20.apk SHA256` on Windows). A truncated download is the most common cause of that error.
 6. Some OEM ROMs (MIUI/ColorOS) block sideloads under "Install via USB" or Play Protect warnings — approve the install when prompted or temporarily disable Play Protect scanning (details in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
+
+## Rollback data backup — from which version?
+
+A rollback must UNINSTALL oneCR first (Android refuses a downgrade in
+place), and the uninstall deletes every byte of app-private data. The
+data-backup system archives databases, preferences and the whole private
+files tree (recordings, logs, models, the embedded-ADB identity) into
+`oneCR-data-backup-<version>-<timestamp>.zip` in Downloads BEFORE anything
+is deleted, and the rollback helper couriers that archive back into the
+reinstalled app, which restores it automatically and restarts — the app
+lands exactly where you left it, like an update does.
+
+**Data backup on rollback works perfectly from `v0.3.20`.**
+
+| Release | Backup created | Restored automatically |
+| --- | --- | --- |
+| **v0.3.20** | yes (fresh archive, old ones cleaned up) | **yes — full restore path** (helper push, Downloads sweep, manual "Restore a data backup" door) |
+| **v0.3.19** | yes (ZIP-write fix) | helper push only — works, no safety nets |
+| v0.3.17–v0.3.18 | best-effort (known backup bugs) | push restore exists, unhardened |
+| v0.3.16 and older | partial (v0.3.16) / none | **no restore code at all** — the version starts empty |
+
+Housekeeping for the GitHub Releases page: **v0.3.19 and v0.3.20 are the
+only releases worth keeping as rollback targets** — v0.3.18 and older
+cannot support data backup and can be removed whenever. (When rolling
+back to a release that cannot restore, the sheet warns in red and asks
+for an explicit confirmation before anything is deleted.)
 
 ## Setting up the embedded ADB bridge
 
@@ -137,6 +163,8 @@ Constraints (same as every embedded-ADB recorder): Developer options stay enable
 ## FAQ
 
 **Does oneCR record calls yet?** Yes. Cellular calls record through the privileged shell bridge since v0.3.6 (auto-record is on by default). Internet calls (WhatsApp etc.) record since v0.3.7 through the armed MediaProjection + microphone mix — with honest limits: Android never exposes another app's voice stream to playback capture, so the far end reaches the mix acoustically (speakerphone recommended) and some devices silence the mic while the VoIP app itself captures. The roadmap is [docs/ROADMAP.md](docs/ROADMAP.md).
+
+**What changed in v0.3.20?** The backup round-trip got finished. The storage permission now **asks again on every Roll back tap** after a first denial ("Storage access needed first" — Grant, or App settings once Android stopped asking). If you do not want a backup at all, a **"Don't create a data backup"** checkbox appears in the warning dialog and the final confirm turns into the explicit **"Yes, roll back WITHOUT backup"** data-loss acknowledgement. Every rollback now leaves **exactly one** `oneCR-data-backup-*.zip` in Downloads — old ones are deleted before the fresh archive is written, and the archive is always rebuilt from your data as it is right now. Loading the backup into the old version — the hard half — now has three routes: the helper **mirrors the archive into public Downloads** after the rollback lands, its restore push **retries five times** and stays alive a full minute, and the rollback sheet gained **"Restore a data backup"** — a system-file-picker door that needs no permission on any Android. Rolling back now returns the app to **exactly where you left it**, like an update; and if the version you pick is too old to restore a backup (v0.3.18 and older), the sheet **warns in red and confirms before deleting anything**. See [Rollback data backup — from which version?](#rollback-data-backup--from-which-version) for the release support table. Full history: [CHANGELOG.md](CHANGELOG.md).
 
 **What changed in v0.3.19?** The rollback backup finally ran clean — and the app stopped wiggling. v0.3.18's backup still died on **"no current ZIP entry"**: the Downloads archive was re-wrapped in a fresh zip writer with no entry open, so every backup failed and the rollback stopped. It is a plain byte copy now (plus a staging-zip integrity check that rebuilds a truncated archive instead of shipping it), so the backup lands and the rollback proceeds. The rollback page's notes button says **"About v…"** for old versions instead of the absurd "What's new in v…"; **Embedded ADB** in Settings' Privilege bridge is **dull and unclickable where the OS can't support it** (Android 10−, matching the wizard); **Re-run startup confirms itself** before it opens the wizard; the **Capture zone opens folded** — one "Call capture ›" header, toggles revealed inside on tap; and a layout-stability pass pins every dynamic text to a fixed line budget with ellipsis, so state changes swap words **without reflowing the page**. Full history: [CHANGELOG.md](CHANGELOG.md).
 
