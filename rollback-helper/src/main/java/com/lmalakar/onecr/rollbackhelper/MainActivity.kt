@@ -251,6 +251,16 @@ class MainActivity : Activity() {
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putBoolean(KEY_DATA_SAVED, true)
                         .apply()
+                    // v0.3.20: SECOND LIFELINE — the same archive is mirrored
+                    // into the public Downloads folder. The pre-uninstall
+                    // archive oneCR wrote there is ORPHANED by the uninstall
+                    // (scoped storage hides it from the fresh install), but a
+                    // copy added by the HELPER after the rollback lands is a
+                    // normal Downloads file again — the reinstalled app's
+                    // startup sweep (with the media/storage grant) and the
+                    // user's own file manager can both reach it even if the
+                    // courier push below never arrives.
+                    mirrorDataBackupToDownloads(dstZip)
                     if (!courierOnly) {
                         ui.post {
                             status = "Saved the v${targetVersion.orEmpty()} APK and your data " +
@@ -270,6 +280,81 @@ class MainActivity : Activity() {
             }
             if (courierOnly) {
                 ui.post { finish() }
+            }
+        }
+    }
+
+    /**
+     * v0.3.20: writes [zip] into the public Downloads folder as
+     * "oneCR-data-backup.zip", replacing any mirror from an earlier dance.
+     * Android 10+ goes through MediaStore (no permission needed to add);
+     * Android 8–9 writes the file directly (needs the legacy grant — the
+     * helper declares it and uses it when the device has it, silently
+     * skipping the mirror when it does not).
+     */
+    private fun mirrorDataBackupToDownloads(zip: File) {
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                val resolver = contentResolver
+                // Remove this helper's previous mirror first — one archive.
+                resolver.query(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(android.provider.MediaStore.Downloads._ID),
+                    "${android.provider.MediaStore.Downloads.DISPLAY_NAME} = ?",
+                    arrayOf(DATA_NAME),
+                    null,
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        runCatching {
+                            resolver.delete(
+                                android.content.ContentUris.withAppendedId(
+                                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                    cursor.getLong(0),
+                                ),
+                                null,
+                                null,
+                            )
+                        }
+                    }
+                }
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, DATA_NAME)
+                    put(android.provider.MediaStore.Downloads.MIME_TYPE, ZIP_MIME)
+                    put(
+                        android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                        android.os.Environment.DIRECTORY_DOWNLOADS,
+                    )
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    values,
+                ) ?: return
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        zip.inputStream().use { it.copyTo(out, 64 * 1024) }
+                    } ?: run { resolver.delete(uri, null, null); return }
+                    resolver.update(
+                        uri,
+                        android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                        },
+                        null,
+                        null,
+                    )
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val downloads = android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DOWNLOADS,
+                )
+                if (downloads?.isDirectory == true || downloads?.mkdirs() == true) {
+                    val dst = File(downloads, DATA_NAME)
+                    dst.delete()
+                    zip.copyTo(dst, overwrite = true)
+                }
             }
         }
     }
@@ -395,9 +480,16 @@ class MainActivity : Activity() {
      * oneCR, then — after a grace period long enough for the restore to
      * finish (the restore runs while this helper is still alive to serve
      * the content URI) — start the self-cleanup.
+     *
+     * v0.3.20: the push now RETRIES. The package manager can answer a
+     * launch-intent query with "not resolvable yet" for a few seconds
+     * right after the install settles, and a single failed push used to
+     * leave the data stranded behind the notification fallback. Up to five
+     * attempts, 1.2 s apart, while oneCR IS installed but the launcher
+     * intent is not resolvable yet.
      */
     private fun selfDeleteOnce() {
-        pushDataBackupBack()
+        pushDataBackupBack(attempt = 1)
         if (selfDeleteRequested) return
         selfDeleteRequested = true
         status = "v${targetVersion.orEmpty()} is installed — the rollback is done. " +
@@ -408,17 +500,30 @@ class MainActivity : Activity() {
     }
 
     /**
-     * v0.3.17: the data courier's return trip. The saved zip is served
-     * through this helper's own content provider and oneCR's launcher is
-     * started with it — the new oneCR restores the archive on its own and
-     * restarts. On ROMs that refuse a receiver-triggered activity start, the
-     * DanceReceiver's heads-up "tap to restore" fallback opens the same
-     * intent; the restore replay is idempotent there.
+     * v0.3.20: the data courier's return trip, hardened. The saved zip is
+     * served through this helper's own content provider and oneCR's launcher
+     * is started with it — the new oneCR restores the archive on its own and
+     * restarts. Retries when the package manager has not finished settling
+     * the fresh install ([attempt] counts down from 5); on ROMs that refuse
+     * a receiver-triggered activity start, the DanceReceiver's heads-up
+     * "tap to restore" fallback opens the same intent; the restore replay is
+     * idempotent there.
      */
-    private fun pushDataBackupBack() {
+    private fun pushDataBackupBack(attempt: Int) {
         if (restorePushed) return
+        val launch = restoreIntentFor(this)
+        if (launch == null) {
+            // No archive or no resolvable launcher intent. When oneCR is
+            // installed, the launcher intent usually appears a beat later —
+            // retry before giving up (the notification fallback then takes
+            // over for good).
+            if (attempt < RESTORE_PUSH_MAX_ATTEMPTS && isOneCRInstalled()) {
+                ui.postDelayed({ pushDataBackupBack(attempt + 1) }, RESTORE_PUSH_RETRY_MS)
+            }
+            return
+        }
         restorePushed = true
-        runCatching { restoreIntentFor(this)?.let { startActivity(it) } }
+        runCatching { startActivity(launch) }
     }
 
     /** Step 1 — uninstall the current oneCR (system shows its own dialog). */
@@ -1023,9 +1128,15 @@ class MainActivity : Activity() {
          * v0.3.17: how long the helper stays alive after pushing the data
          * backup back into the reinstalled oneCR — the restore reads the
          * archive through this helper's content provider, so the provider
-         * (and the helper) must outlive it. Long past any real restore.
+         * (and the helper) must outlive it. v0.3.20: 25 s was tight for a
+         * library of long recordings; a full minute gives even a slow
+         * restore ample margin past any real unpack.
          */
-        private const val RESTORE_GRACE_MS = 25_000L
+        private const val RESTORE_GRACE_MS = 60_000L
+
+        /** v0.3.20: the restore push's retry budget (5 tries, 1.2 s apart). */
+        private const val RESTORE_PUSH_MAX_ATTEMPTS = 5
+        private const val RESTORE_PUSH_RETRY_MS = 1_200L
 
         private const val APK_MIME = "application/vnd.android.package-archive"
         private const val REQUEST_UNINSTALL = 41
