@@ -10,8 +10,8 @@
 
 Your calls never leave your phone. No accounts, no cloud, no telemetry — just a clean recording library with local whisper.cpp transcription and llama.cpp summaries.
 
-<a href="https://github.com/L-Malakar/oneCR/releases/download/0.3.20/oneCR-v0.3.20.apk">
-<img src="https://img.shields.io/badge/Download-oneCR%20v0.3.20%20APK-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download oneCR v0.3.20 APK" />
+<a href="https://github.com/L-Malakar/oneCR/releases/download/0.3.21/oneCR-v0.3.21.apk">
+<img src="https://img.shields.io/badge/Download-oneCR%20v0.3.21%20APK-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download oneCR v0.3.21 APK" />
 </a>
 
 [![Build status](https://github.com/L-Malakar/oneCR/actions/workflows/android.yml/badge.svg)](https://github.com/L-Malakar/oneCR/actions/workflows/android.yml)
