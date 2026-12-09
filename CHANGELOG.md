@@ -4,6 +4,82 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.21] — 2026-12-09
+
+The rollback's last hard case, closed. v0.3.20 left one thing broken:
+**the backup zip could not load in the old version** — and the report that
+closed this release (rolled back to v0.3.7: About page proof, "the data
+cannot load") is the case NO amount of restore plumbing can fix, because a
+build from before v0.3.17 has no restore code at all. The answer is to
+never need one: the **in-place downgrade returns** (v0.3.16's proven shell
+trick, retired in v0.3.17 at the time) as the **recommended way whenever
+the privilege bridge is connected** — Android replaces the package without
+uninstalling it, the data directory is never touched, and nothing ever
+needs restoring, on every older release. The two reported helper defects
+go with it: the rollback APK no longer pollutes the Downloads folder on
+the helper way, and the post-helper-open "App not found" installer failure
+is gone (a PackageInstaller session carries the APK into the system's own
+staging area — no content-URI grant race, no resolver lottery).
+
+### Added
+- **The IN-PLACE rollback way (the data-lives answer)** — with a healthy
+  privilege bridge the way-chooser now leads with **"In place — keeps
+  everything (Recommended)"**: one shell command (`pm install -r -d
+  /sdcard/Download/oneCR-v<x>.apk`) replaces the running build with the
+  older one **without uninstalling**, so recordings, settings and logs
+  simply stay where they are — the rollback with update semantics, and the
+  only route that works for targets with no restore code (v0.3.7
+  included). The chooser, warning dialog and confirm dialog all say it:
+  nothing is uninstalled, nothing is deleted, nothing needs restoring; a
+  backup is still written quietly as insurance, but a backup failure
+  never stops the in-place rollback (it cannot lose data — the gate only
+  stops the uninstall-first ways).
+- **Availability gating that stays honest** — the in-place way appears
+  only while a bridge is healthy (embedded ADB on Android 11+, Shizuku on
+  Android 8+); the gate re-probes on every app resume and
+  `beginRollback` falls back to the helper dance if the bridge died
+  between the chooser and the command; a dropped connection mid-install
+  surfaces as a clear failure with the repair hint instead of silence.
+- **The update-replay lifeline, made explicit** — when the rollback
+  target predates v0.3.17 (no restore code), the warning dialog, the
+  confirm dialog and the helper itself now all say exactly when the data
+  comes back: the backup stays in Downloads **and** inside the helper,
+  and **updating to v0.3.20 or newer restores it automatically** (the
+  DanceReceiver's courier replay) — instead of the old "starts empty,
+  nothing comes back" dead end.
+
+### Fixed
+- **The rollback APK no longer litters Downloads on the helper way**
+  (reported: "APK file saved in the device although user use helper
+  app") — the helper way downloads the target APK into oneCR's PRIVATE
+  storage and hands it to the helper (the courier) through the same
+  FileProvider grant; nothing lands in public Downloads, and the stale
+  "oneCR v\<x\>" download notification — whose tap after the dance was
+  another "App not found" source — no longer exists. The manual way keeps
+  the public copy (it must outlive the uninstall; it IS the lifeline) and
+  the in-place way cleans its row best-effort after a successful install.
+- **The helper's "App not found" install failure** (reported: "after
+  helper open error says app not found") — the install step now runs
+  through the **PackageInstaller session API**: the helper writes the APK
+  bytes straight into the system's staging session and commits, so there
+  is no content URI to read through a grant that can race, no resolver
+  that can answer "App not found", no provider that has to outlive
+  anything; the confirm dialog arrives via a dedicated status receiver
+  (PENDING_USER_ACTION → open, SUCCESS → stage DONE, failure → the manual
+  button back), and ACTION_INSTALL_PACKAGE stays as the fallback for ROMs
+  without a working session installer.
+- **The helper no longer self-deletes into a restore dead end** — for a
+  target older than v0.3.17 the helper (v1.5) keeps its courier copy (and
+  the Downloads mirror) and explains the update-replay lifeline, instead
+  of pushing the archive into an app that ignores it and then asking to
+  remove itself; the "tap to restore" heads-up is skipped there too.
+
+### Changed
+- Version bumped to 0.3.21 (versionCode 29); rollback helper bumped to
+  **v1.5** (versionCode 6) with the session install, the kept-courier
+  behavior and the version-aware dance; the bundled asset rides in the
+  release APK.
+
 ## [0.3.20] — 2026-12-09
 
 The backup round-trip release: the storage permission asks again on every
