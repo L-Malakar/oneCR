@@ -162,11 +162,24 @@ class AppContainer(appContext: Context) {
      * lambda — the rollback's BRIDGE way (`pm install -r -d`, in-place
      * downgrade with the data untouched) runs through whichever provider is
      * live when the command fires.
+     *
+     * v0.3.21: the BRIDGE way is BACK as RollbackMethod.IN_PLACE (the
+     * recommended one whenever a bridge is healthy) — the v0.3.21 report
+     * ("the backup cannot load in v0.3.7") is the case no uninstall-first
+     * way can cover: a pre-restore-code build has no reader for the zip.
+     * The in-place downgrade needs no restore at all. The command lambda
+     * resolves the provider AT CALL TIME (mode switches mid-session are
+     * picked up); the health lambda feeds the chooser's availability gate
+     * from the monitor's cached snapshot.
      */
     val updateCoordinator = UpdateCoordinator(
         appContext = appContext,
         scope = appScope,
         currentVersion = appInfo.versionName,
+        privilegedShell = { command ->
+            runCatching { privilegeProvider.runShellCommand(command) }.getOrNull()
+        },
+        shellHealth = { privilegeMonitor.health.value },
     )
 
     // ---- v0.3.17: rollback data lifeline ------------------------------------
