@@ -98,21 +98,8 @@ tasks.withType<KotlinCompile>().configureEach {
     }
 }
 
-// v0.3.13: the rollback helper's release APK ships inside this app's assets
-// (oneCR offers the helper way offline). Copying is wired into the asset
-// merge so a plain `assembleRelease` here always produces a complete APK.
-// The task path stays a string on purpose — :app configures before
-// :rollback-helper, so an eager tasks.named() lookup would fail.
-tasks.matching {
-    it.name == "mergeReleaseAssets" ||
-        it.name == "mergeDebugAssets" ||
-        // Every lint-vital task (analyze, report, model writer) reads the
-        // asset list too — the lc matcher catches the whole chain.
-        it.name.lowercase().contains("lintvital") ||
-        it.name.startsWith("lintAnalyze")
-}.configureEach {
-    dependsOn(":rollback-helper:exportReleaseApk")
-}
+// v0.3.22: the bundled rollback-helper asset and its export task are gone
+// with the helper itself — the step-by-step rollback needs no second app.
 
 dependencies {
     implementation(project(":core:common"))
