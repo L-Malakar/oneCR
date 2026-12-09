@@ -2,8 +2,6 @@ package com.lmalakar.onecr.update
 
 import android.app.DownloadManager
 import android.app.PendingIntent
-import android.content.ClipData
-import android.content.ClipDescription
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -95,8 +93,7 @@ enum class RollbackBlockReason {
  * v0.3.14: DIRECT is gone. Handing an older APK straight to the installer
  * can only ever end on Android's bare "App not installed" refusal — it was
  * kept through v0.3.13 purely as a test harness, and the tests are done:
- * the downgrade block is real. Two ways remained: the helper app and the
- * manual Downloads route.
+ * the downgrade block is real.
  *
  * v0.3.17 removed the BRIDGE way at the user's request; v0.3.21 brings the
  * in-place shell downgrade BACK (as IN_PLACE, the RECOMMENDED way whenever
@@ -106,6 +103,17 @@ enum class RollbackBlockReason {
  * The in-place way IS an update, backwards: no uninstall, no data move,
  * nothing to restore — the exact experience the user asked for in v0.3.20
  * item 5, now for EVERY old version, v0.3.7 included.
+ *
+ * v0.3.22: the HELPER way is RETIRED. Its automation kept failing on real
+ * devices (the "App not found" installer error, APK leftovers, courier
+ * pushes that silently missed the freshly installed app), and every fix
+ * round only moved the failure somewhere new. The user asked for the
+ * opposite of automation: THREE EXPLICIT STEPS, each with its own button,
+ * tapped one after one. HELPER and MANUAL merge into STEP_BY_STEP — the
+ * same uninstall-first mechanics, but the sheet renders the three numbered
+ * steps instead of pretending an app is running them, and the freshly
+ * installed old version finishes the job with its own two buttons
+ * (check the permissions → load the data from the .zip).
  */
 enum class RollbackMethod {
 
@@ -120,25 +128,18 @@ enum class RollbackMethod {
     IN_PLACE,
 
     /**
-     * The bundled oneCR Rollback Helper app does the dance: oneCR hands it
-     * the downloaded APK and the data backup, the helper copies both into
-     * its own storage, waits for the user's uninstall confirmation, then —
-     * still alive — opens the installer for the old version by itself and
-     * finally hands the data backup back for the automatic restore.
-     * v0.3.21: the APK is downloaded into oneCR's PRIVATE storage for this
-     * way — the helper is the courier, so nothing lands in the public
-     * Downloads folder (and no stale download notification outlives the
-     * dance — the "App not found" tap the user reported).
+     * v0.3.22 — the helper's replacement: a guided, manual three-step
+     * rollback with NO second app anywhere. The APK and the data backup
+     * both land in the public Downloads folder (they must outlive the
+     * uninstall — they ARE the lifeline), and the sheet walks the user
+     * through the three buttons: 1. delete the version already installed,
+     * 2. check the permissions, 3. install the selected rollback version
+     * and load the data from the .zip file. Step 1 runs here, in the
+     * current app; steps 2 and 3 run inside the freshly installed old
+     * version (0.3.22+), which detects the waiting backup and opens its
+     * restore wizard.
      */
-    HELPER,
-
-    /**
-     * No second app: the APK stays in the public Downloads folder, oneCR
-     * offers the system uninstall dialog directly, and the user opens the
-     * APK afterwards (the download notification or Downloads). Survives even
-     * when the helper cannot be installed.
-     */
-    MANUAL,
+    STEP_BY_STEP,
 }
 
 /**
@@ -274,11 +275,12 @@ class UpdateCoordinator(
     val inPlaceDowngradeAvailable: StateFlow<Boolean> = _inPlaceDowngradeAvailable.asStateFlow()
 
     /**
-     * v0.3.13: whether the oneCR Rollback Helper app is installed — the
-     * sheet's helper-way cards read it. Refreshed on resume.
+     * v0.3.22: the helper app is retired, but an old install may still sit
+     * on the device from the v0.3.13–v0.3.21 era. The rollback sheet shows
+     * a one-tap cleanup card while it does. Refreshed on resume.
      */
-    private val _helperInstalled = MutableStateFlow(false)
-    val helperInstalled: StateFlow<Boolean> = _helperInstalled.asStateFlow()
+    private val _retiredHelperInstalled = MutableStateFlow(false)
+    val retiredHelperInstalled: StateFlow<Boolean> = _retiredHelperInstalled.asStateFlow()
 
     // ---- v0.3.16/17: the data lifeline --------------------------------------
 
@@ -299,10 +301,6 @@ class UpdateCoordinator(
      * backup STOPS the rollback instead of risking the user's data.
      */
     val backupState: StateFlow<RollbackDataBackup.BackupState> = _backupState.asStateFlow()
-
-    /** True while the helper's installer is open and the hand-off is pending. */
-    @Volatile
-    private var awaitingHelperInstall = false
 
     /** The live system download ID while a rollback streams via DownloadManager. */
     @Volatile
@@ -352,9 +350,24 @@ class UpdateCoordinator(
             .getOrDefault(false)
     }
 
-    /** v0.3.13: re-checks whether the rollback helper is installed. */
-    fun refreshHelperInstalled() {
-        _helperInstalled.value = isHelperInstalled()
+    /** v0.3.22: re-checks whether the RETIRED helper app is still installed. */
+    fun refreshRetiredHelperInstalled() {
+        _retiredHelperInstalled.value = isRetiredHelperInstalled()
+    }
+
+    /**
+     * v0.3.22: the retired helper's cleanup — one tap opens Android's
+     * uninstall dialog for the old companion app. Nothing automated: the
+     * system dialog is the confirmation, exactly like the rollback's own
+     * uninstall step.
+     */
+    fun uninstallRetiredHelper() {
+        runCatching {
+            appContext.startActivity(
+                Intent(Intent.ACTION_DELETE, Uri.parse("package:$HELPER_PACKAGE"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
     }
 
     /**
@@ -380,7 +393,7 @@ class UpdateCoordinator(
 
     init {
         refreshInstallGrant()
-        refreshHelperInstalled()
+        refreshRetiredHelperInstalled()
         // v0.3.14: the suppression is scoped to the installed version — the
         // moment the user lands on a different build (update or rollback),
         // update reminders return on their own.
@@ -678,23 +691,11 @@ class UpdateCoordinator(
             awaitingInstallGrant = false
             if (_download.value is DownloadState.Idle) {
                 startDownload()
-            } else if (_rollbackMethod.value == RollbackMethod.HELPER && !isHelperInstalled()) {
-                // v0.3.13: the helper's installer was waiting on this grant —
-                // opening it was interrupted by the permission screen, so
-                // resume it the moment the grant lands.
-                installHelperNow()
             }
         }
-        // v0.3.13: the helper just came back installed after oneCR opened its
-        // installer — hand the waiting APK over without a second tap.
-        if (awaitingHelperInstall && isHelperInstalled()) {
-            awaitingHelperInstall = false
-            if (_download.value is DownloadState.Done &&
-                _rollbackMethod.value == RollbackMethod.HELPER
-            ) {
-                handOffToHelper()
-            }
-        }
+        // v0.3.22: the helper is gone — no installer hand-off waits on a
+        // resume any more. The step-by-step way has no automated legs that
+        // can resume silently; every step is a button the user taps.
     }
 
     // ------------------------------------------------------------------
@@ -748,7 +749,6 @@ class UpdateCoordinator(
         _rollbackBlocked.value = null
         _rollbackMethod.value = null
         rollbackDmId = null
-        awaitingHelperInstall = false
         // v0.3.16: the backup lifeline rides along.
         _backupState.value = RollbackDataBackup.BackupState.Idle
         // v0.3.20: a fresh rollback starts with the backup gate ARMED again —
@@ -822,19 +822,15 @@ class UpdateCoordinator(
             // installed" dead end). Updates are always newer — install away.
             if (rollback) {
                 // Legacy in-app fallback (system DownloadManager refused):
-                // the APK sits in filesDir, which the uninstall deletes. The
-                // helper way still works from here — the hand-off grant is
-                // valid while oneCR is alive to serve the URI. Manual keeps
-                // the v0.3.12 pre-flight. v0.3.17: EVERY way takes the data
-                // backup first — and the destructive steps wait for it to
-                // actually land; a failed backup stops the rollback.
+                // the APK sits in filesDir, which the uninstall deletes — so
+                // the STEP_BY_STEP way first stages it into the public
+                // Downloads folder (the lifeline that must outlive oneCR).
                 // v0.3.21: the in-place way stages the private APK into
                 // public Downloads first — the shell bridge can only read
                 // /sdcard/Download, never oneCR's private storage.
                 awaitRollbackBackupThen(
                     onReady = {
                         when (_rollbackMethod.value) {
-                            RollbackMethod.HELPER -> handOffToHelper()
                             RollbackMethod.IN_PLACE -> {
                                 val staged = stageApkForShell(info)
                                 if (staged != null) {
@@ -842,16 +838,38 @@ class UpdateCoordinator(
                                 } else {
                                     _download.value = DownloadState.Failed(
                                         "could not stage the APK where the shell bridge can " +
-                                            "read it — retry (DownloadManager path) or use the helper way",
+                                            "read it — retry the rollback",
                                     )
                                 }
                             }
                             else -> {
+                                // v0.3.22: the step-by-step way (and any null-
+                                // method forward/same-version install). For an
+                                // older target the DOWNGRADE block is EXPECTED
+                                // here — it is the whole point of the three
+                                // steps — so it no longer raises the red blocked
+                                // card; the sheet renders the step-by-step panel
+                                // instead. Only a signature mismatch is truly
+                                // dead: nothing can install that build.
                                 val block = rollbackInstallBlock(target, info, apkInDownloads = false)
-                                if (block != null) {
+                                if (block?.reason == RollbackBlockReason.SIGNATURE) {
                                     _rollbackBlocked.value = block
+                                } else if (_rollbackMethod.value == RollbackMethod.STEP_BY_STEP) {
+                                    // Stage the private copy into public
+                                    // Downloads — the step-by-step APK must
+                                    // survive the uninstall it advertises.
+                                    val staged = stageApkForShell(info)
+                                    if (staged == null) {
+                                        _download.value = DownloadState.Failed(
+                                            "could not copy the APK into Downloads — the " +
+                                                "step-by-step rollback needs it to survive " +
+                                                "the uninstall. Retry the rollback.",
+                                        )
+                                    }
+                                    // Staged (or nothing to stage): the sheet
+                                    // shows the three-step panel; no installer
+                                    // opens — Android would refuse it anyway.
                                 } else {
-                                    courierDataBackupToHelper()
                                     launchInstaller()
                                 }
                             }
@@ -947,20 +965,18 @@ class UpdateCoordinator(
     /**
      * Downloads the confirmed release, then routes the finished APK by the
      * way the user picked (v0.3.13; v0.3.14 drops DIRECT; v0.3.21 adds
-     * IN_PLACE):
+     * IN_PLACE; v0.3.22 retires HELPER and MANUAL):
      *
      *   - IN_PLACE: the shell bridge runs `pm install -r -d` — the in-place
      *     downgrade; data never moves. Offered only while a bridge is live.
-     *   - HELPER: handed to the oneCR Rollback Helper, which uninstalls
-     *     oneCR and then opens the installer itself (auto-installing the
-     *     helper first when it is missing). The APK downloads into oneCR's
-     *     PRIVATE storage for this way (v0.3.21) — the helper is the
-     *     courier, the public Downloads folder stays clean.
-     *   - MANUAL / null: the v0.3.12 flow — the APK lands in the public
-     *     Downloads folder (it must outlive the uninstall), pre-flight, and
-     *     a blocked install raises [rollbackBlocked] for the sheet's guided
-     *     card. A null method also covers same-or-newer targets, which the
-     *     pre-flight lets straight through to the installer.
+     *   - STEP_BY_STEP: no second app anywhere. The APK lands in the public
+     *     Downloads folder (it must outlive the uninstall) next to the data
+     *     backup, and the sheet renders the three numbered steps: delete the
+     *     installed version → check the permissions → install the rollback
+     *     version and load the data. Steps 2 and 3 live inside the freshly
+     *     installed old version (0.3.22+ restore wizard).
+     *   - null: same-or-newer targets — the pre-flight lets them straight
+     *     through to the installer, no uninstall needed.
      *
      * [claimDownload] still keeps a rollback and an update from racing.
      */
@@ -971,9 +987,9 @@ class UpdateCoordinator(
         if (_download.value is DownloadState.Running) return
         if (_download.value is DownloadState.InstallingInPlace) return
         // v0.3.21: a stale IN_PLACE choice (the bridge died since the chooser
-        // opened) falls back to the helper dance instead of failing later.
+        // opened) falls back to the step-by-step way instead of failing later.
         val resolved = if (method == RollbackMethod.IN_PLACE && !_inPlaceDowngradeAvailable.value) {
-            RollbackMethod.HELPER
+            RollbackMethod.STEP_BY_STEP
         } else {
             method
         }
@@ -1195,162 +1211,22 @@ class UpdateCoordinator(
     }.getOrNull()
 
     // ------------------------------------------------------------------
-    // v0.3.13 — the rollback ways
+    // v0.3.13 — the rollback ways (v0.3.22: the helper is retired)
     // ------------------------------------------------------------------
 
-    /** v0.3.13: is the oneCR Rollback Helper installed on this device? */
-    fun isHelperInstalled(): Boolean = runCatching {
+    /**
+     * v0.3.22: is the RETIRED rollback helper still installed? The helper
+     * app itself stopped shipping with this release, but a device that ran
+     * v0.3.13–v0.3.21 may still carry it. The rollback sheet shows a
+     * one-tap cleanup card while it does; [uninstallRetiredHelper] opens
+     * Android's uninstall dialog for it.
+     */
+    fun isRetiredHelperInstalled(): Boolean = runCatching {
         appContext.packageManager.getPackageInfo(HELPER_PACKAGE, 0)
         true
     }.getOrDefault(false)
 
-    /**
-     * The helper way, step by step (v0.3.17: the RECOMMENDED way, and the
-     * data courier rides along). When the helper is missing, its bundled APK
-     * is offered to the installer first (the user taps Install; the next
-     * resume hands off automatically). When it is present, BOTH the rollback
-     * APK and the data backup zip ride to the helper with read grants —
-     * valid right now, while oneCR is alive to serve them — and the helper
-     * copies both into its own storage before anything is uninstalled. The
-     * data backup comes back to the reinstalled oneCR when the dance lands:
-     * the automatic, no-data-lost rollback.
-     */
-    fun handOffToHelper() {
-        val target = _rollbackTarget.value ?: return
-        if (!isHelperInstalled()) {
-            installHelperNow()
-            return
-        }
-        // The backup gate already ran (awaitRollbackBackupThen); if it
-        // failed, the destructive hand-off must not happen either. A
-        // user-confirmed Skipped choice (v0.3.20) is an explicit pass.
-        if (_backupState.value !is RollbackDataBackup.BackupState.Done &&
-            _backupState.value !is RollbackDataBackup.BackupState.Skipped &&
-            isOlderTarget(target)
-        ) {
-            _download.value = DownloadState.Failed(
-                "the data backup failed, so the rollback stopped for your data's " +
-                    "safety. Retry the rollback to try the backup again.",
-            )
-            return
-        }
-        val uri = rollbackApkUri()
-        if (uri == null) {
-            _download.value = DownloadState.Failed("rollback APK unavailable for the helper")
-            return
-        }
-        val dataUri = runCatching {
-            RollbackDataBackup.stagingUri(appContext)
-        }.getOrNull()?.takeIf { RollbackDataBackup.stagingFile(appContext).length() > 0L }
-        val ok = runCatching {
-            val intent = Intent()
-                .setClassName(HELPER_PACKAGE, "$HELPER_PACKAGE.MainActivity")
-                .putExtra(HELPER_EXTRA_VERSION, target.versionName)
-                .putExtra(HELPER_EXTRA_APK_URI, uri.toString())
-                .setClipDataAndGrant(uri)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (dataUri != null) {
-                intent.putExtra(HELPER_EXTRA_DATA_URI, dataUri.toString())
-                // The grant must cover the zip too — a second ClipData item.
-                intent.clipData?.addItem(ClipData.Item(dataUri))
-            }
-            appContext.startActivity(intent)
-        }.isSuccess
-        if (!ok) {
-            _download.value = DownloadState.Failed("could not open the rollback helper")
-        }
-    }
-
-    /**
-     * v0.3.17: the MANUAL way's courier hand-off — the data backup zip is
-     * stashed inside the helper too (a one-screen flash: the helper copies
-     * the zip and closes itself), so the user's manual uninstall-and-reinstall
-     * still ends with the automatic restore. Best effort: when the helper is
-     * not installed, the Downloads archive remains the visible lifeline.
-     */
-    private fun courierDataBackupToHelper() {
-        if (!isHelperInstalled()) return
-        val staging = RollbackDataBackup.stagingFile(appContext)
-        if (!staging.exists() || staging.length() == 0L) return
-        val dataUri = runCatching { RollbackDataBackup.stagingUri(appContext) }.getOrNull() ?: return
-        runCatching {
-            appContext.startActivity(
-                Intent()
-                    .setClassName(HELPER_PACKAGE, "$HELPER_PACKAGE.MainActivity")
-                    .putExtra(HELPER_EXTRA_DATA_URI, dataUri.toString())
-                    .putExtra(HELPER_EXTRA_COURIER_ONLY, true)
-                    .setClipDataAndGrant(dataUri)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        }
-    }
-
-    /**
-     * Installs the bundled helper APK (assets/oneCR-rollback-helper.apk)
-     * through the same content-URI installer hand-off the update flow uses.
-     * One-time setup: afterwards the helper stays installed for every
-     * future rollback.
-     */
-    fun installHelperNow() {
-        if (!canInstallApks()) {
-            awaitingInstallGrant = true
-            runCatching {
-                appContext.startActivity(
-                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                        .setData(Uri.parse("package:${appContext.packageName}"))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }
-            return
-        }
-        awaitingHelperInstall = true
-        scope.launch {
-            val apk = withContext(Dispatchers.IO) {
-                runCatching {
-                    updateDir().mkdirs()
-                    val out = File(updateDir(), HELPER_ASSET_NAME)
-                    appContext.assets.open(HELPER_ASSET_PATH).use { input ->
-                        out.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    out
-                }.getOrNull()
-            }
-            if (apk == null || apk.length() == 0L) {
-                _download.value = DownloadState.Failed("helper APK missing from this build")
-                return@launch
-            }
-            val uri = runCatching {
-                FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", apk)
-            }.getOrNull()
-            if (uri == null) {
-                _download.value = DownloadState.Failed("cannot share the helper APK")
-                return@launch
-            }
-            runCatching {
-                appContext.startActivity(
-                    Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(uri, APK_MIME)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }.onFailure {
-                _download.value = DownloadState.Failed("could not open the helper installer")
-            }
-        }
-    }
-
-    /**
-     * One tap on the blocked card: drop the manual route and switch to the
-     * helper way with the same already-downloaded APK.
-     */
-    fun switchToHelperRoute() {
-        if (_rollbackTarget.value == null) return
-        _rollbackBlocked.value = null
-        _rollbackMethod.value = RollbackMethod.HELPER
-        handOffToHelper()
-    }
-
-    /** Opens the system Downloads list (the manual way's last mile). */
+    /** Opens the system Downloads list (the step-by-step way's highway). */
     fun openDownloads() {
         runCatching {
             appContext.startActivity(
@@ -1358,38 +1234,6 @@ class UpdateCoordinator(
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
-    }
-
-    /**
-     * Where the helper reads the rollback APK from: the system download's
-     * own URI (the DownloadProvider is a system service — the grant it
-     * carries stays valid even after oneCR's uninstall), falling back to
-     * oneCR's FileProvider for the legacy in-app download path.
-     */
-    private fun rollbackApkUri(): Uri? {
-        val id = rollbackDmId
-        if (id != null) {
-            val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-            val dmUri = dm?.let { runCatching { it.getUriForDownloadedFile(id) }.getOrNull() }
-            if (dmUri != null) return dmUri
-        }
-        val apk = downloadedFile() ?: return null
-        return runCatching {
-            FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", apk)
-        }.getOrNull()
-    }
-
-    /**
-     * ClipData + grant flags: FLAG_GRANT_READ_URI_PERMISSION only covers the
-     * intent's data AND clip URIs together — putting the APK URI in ClipData
-     * is what actually hands the helper read access to it.
-     */
-    private fun Intent.setClipDataAndGrant(uri: Uri): Intent = apply {
-        clipData = ClipData(
-            ClipDescription("oneCR rollback APK", arrayOf(APK_MIME)),
-            ClipData.Item(uri),
-        )
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
     /** Opens the system installer for the finished DownloadManager APK. */
@@ -1416,24 +1260,19 @@ class UpdateCoordinator(
      * download cannot be started (Android 8/9 without the storage grant,
      * DownloadManager disabled by the ROM) — the pre-flight still runs there.
      *
-     * v0.3.21: the way picks the download sink. The HELPER way downloads
-     * into oneCR's PRIVATE updates dir — the helper copies the APK into its
-     * own storage before anything destructive, so a public Downloads copy
-     * is pure clutter (the user's complaint: the APK stayed on the device
-     * after a helper rollback; and the stale download notification was a
-     * "App not found" tap after the dance). MANUAL keeps the public file —
-     * it must outlive the uninstall, it IS the lifeline. IN_PLACE keeps it
-     * too — the shell bridge reads /sdcard/Download as its install source.
+     * v0.3.22: EVERY way keeps the download sink public. The in-place way's
+     * shell reads /sdcard/Download as its install source; the step-by-step
+     * way needs the APK to SURVIVE the uninstall it advertises — oneCR's
+     * private storage dies with the package, so the helper's old private-
+     * download trick has no reason to exist any more. The public copy IS the
+     * lifeline, and the Downloads notification that carries it is the guide
+     * through the three steps.
      */
     private suspend fun runRollbackDownload(info: UpdateInfo) {
         // A stale system-download id from an earlier target must not route
         // the legacy fallback's installer hand-off at the old DM entry.
         rollbackDmId = null
-        val publicDownload = when (_rollbackMethod.value) {
-            RollbackMethod.HELPER -> false
-            else -> true
-        }
-        val id = if (publicDownload) enqueueSystemDownload(info) else null
+        val id = enqueueSystemDownload(info)
         if (id != null) {
             rollbackDmId = id
             watchSystemDownload(id, info)
@@ -1443,26 +1282,28 @@ class UpdateCoordinator(
                 awaitRollbackBackupThen(
                     onReady = {
                         when (_rollbackMethod.value) {
-                            // The helper owns the whole dance from here — APK
-                            // AND data backup ride to it, and it brings the
-                            // data back when the rollback lands.
-                            RollbackMethod.HELPER -> handOffToHelper()
-
                             // v0.3.21: the shell bridge replaces the package
                             // IN PLACE — no uninstall, no restore, data stays.
                             RollbackMethod.IN_PLACE -> installInPlace(apk)
 
-                            // Manual (and the no-choice forward/same-version
-                            // path): pre-flight, guided card when Android
-                            // would refuse. A newer target sails through — an
-                            // Update picked from the list installs in place,
-                            // no uninstall needed.
+                            // v0.3.22: the step-by-step way — pre-flight, and
+                            // for an older target the sheet shows the THREE
+                            // numbered steps (delete → permissions → install
+                            // + load data). A DOWNGRADE block is expected and
+                            // never raised here; only a SIGNATURE mismatch is
+                            // truly unfixable. A newer target (a same-sheet
+                            // forward install) sails through to the installer
+                            // like before.
                             else -> {
                                 val block = rollbackInstallBlock(apk, info, apkInDownloads = true)
-                                if (block != null) {
+                                if (block?.reason == RollbackBlockReason.SIGNATURE) {
                                     _rollbackBlocked.value = block
+                                } else if (_rollbackMethod.value == RollbackMethod.STEP_BY_STEP) {
+                                    // The three-step panel takes over from
+                                    // here — Step 1's button (delete the
+                                    // installed version) is the only destructive
+                                    // tap, and it waits for the user.
                                 } else {
-                                    courierDataBackupToHelper()
                                     launchRollbackInstaller()
                                 }
                             }
@@ -1566,9 +1407,10 @@ class UpdateCoordinator(
         val shell = privilegedShell
         if (shell == null) {
             // The bridge died between the chooser and the install — fall back
-            // to the helper dance with the same downloaded APK.
-            _rollbackMethod.value = RollbackMethod.HELPER
-            handOffToHelper()
+            // to the step-by-step way with the same downloaded APK: the sheet
+            // swaps to the three-step panel and Step 1 waits for the user.
+            _rollbackMethod.value = RollbackMethod.STEP_BY_STEP
+            _download.value = DownloadState.Done(apk.absolutePath)
             return
         }
         _download.value = DownloadState.InstallingInPlace(target.versionName)
@@ -1586,7 +1428,8 @@ class UpdateCoordinator(
                 result == null -> {
                     _download.value = DownloadState.Failed(
                         "the privilege bridge dropped before the install could run — " +
-                            "reconnect it (Settings → Privilege bridge) and retry, or use the helper way",
+                            "reconnect it (Settings → Privilege bridge) and retry, " +
+                            "or pick the step-by-step way",
                     )
                 }
 
@@ -1784,25 +1627,14 @@ class UpdateCoordinator(
         /** Which installed version the suppression belongs to. */
         private const val KEY_VERSION = "suppression_version"
 
-        // ---- v0.3.13: the rollback helper -------------------------------
+        // ---- v0.3.22: the retired helper (cleanup card only) -------------
 
-        /** The second app that performs the uninstall-and-reinstall dance. */
+        /**
+         * The old companion app's package (v0.3.13–v0.3.21). It no longer
+         * ships, but the manifest's <queries> entry keeps it visible so the
+         * rollback sheet can offer its one-tap removal.
+         */
         const val HELPER_PACKAGE = "com.lmalakar.onecr.rollbackhelper"
-
-        /** Where the helper APK rides inside oneCR's own APK. */
-        const val HELPER_ASSET_PATH = "oneCR-rollback-helper.apk"
-
-        /** Its name once extracted into oneCR's updates directory. */
-        private const val HELPER_ASSET_NAME = "oneCR-rollback-helper.apk"
-
-        /** oneCR → helper extras (mirrored by MainActivity's constants). */
-        const val HELPER_EXTRA_VERSION = "com.lmalakar.onecr.rollbackhelper.extra.VERSION"
-        const val HELPER_EXTRA_APK_URI = "com.lmalakar.onecr.rollbackhelper.extra.APK_URI"
-
-        /** v0.3.17: the data backup zip's URI + the manual way's courier flag. */
-        const val HELPER_EXTRA_DATA_URI = "com.lmalakar.onecr.rollbackhelper.extra.DATA_URI"
-        const val HELPER_EXTRA_COURIER_ONLY =
-            "com.lmalakar.onecr.rollbackhelper.extra.COURIER_ONLY"
 
         private const val APK_MIME = "application/vnd.android.package-archive"
     }
