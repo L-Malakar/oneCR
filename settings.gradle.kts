@@ -53,10 +53,14 @@ rootProject.name = "oneCR"
 
 include(":app")
 
-// v0.3.13: the one-activity second app that makes downgrades possible —
-// uninstalls oneCR, then opens the older version's installer while it is
-// still alive to do so. Its release APK is bundled into :app's assets.
-include(":rollback-helper")
+// v0.3.22: the rollback helper module is GONE — its automation kept failing
+// on real devices ("App not found", leftover APKs, pushed restores that
+// silently missed), so the helper way is retired and replaced by the
+// step-by-step rollback: three buttons the user taps one after one
+// (delete the installed version → check the permissions → install the
+// rollback version and load the .zip data). No second app survives the
+// uninstall anymore; the public Downloads folder carries the APK and the
+// data backup instead.
 
 include(":core:common")
 include(":core:model")
