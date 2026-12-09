@@ -88,10 +88,23 @@
         </receiver>
 
         <!--
+            v0.3.21 (helper v1.5): the PackageInstaller session's status
+            callbacks land here — STATUS_PENDING_USER_ACTION opens the
+            system's confirm dialog, SUCCESS flips the dance's stage to DONE,
+            failure hands the manual button back. exported=false: only the
+            system installer delivers a session status.
+        -->
+        <receiver
+            android:name=".InstallStatusReceiver"
+            android:exported="false" />
+
+        <!--
             Serves the saved rollback APK (filesDir/oneCR-rollback.apk) to the
             system installer through a content URI — the same FileProvider
             pattern oneCR uses for its own updates, without pulling in
-            androidx for the sake of one class.
+            androidx for the sake of one class. v0.3.21: the session-API
+            install path reads the file directly, so this provider is now the
+            ACTION_INSTALL_PACKAGE fallback's source only.
         -->
         <provider
             android:name=".ApkContentProvider"
