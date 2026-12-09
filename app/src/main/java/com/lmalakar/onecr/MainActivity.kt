@@ -225,5 +225,10 @@ class MainActivity : AppCompatActivity() {
         // v0.3.3: back from the "Install unknown apps" grant screen with the
         // grant in hand → the requested download continues on its own.
         container.updateCoordinator.onAppResumed()
+        // v0.3.21: the rollback sheet's way-chooser gates on fresh state —
+        // the helper's presence and the in-place bridge gate re-read on
+        // every resume (the bridge may have come up or died since).
+        container.updateCoordinator.refreshHelperInstalled()
+        container.updateCoordinator.refreshInPlaceDowngrade()
     }
 }
