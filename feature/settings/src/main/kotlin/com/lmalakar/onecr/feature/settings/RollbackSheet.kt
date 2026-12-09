@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -112,12 +113,57 @@ enum class RollbackBlockReasonUi { DOWNGRADE, SIGNATURE }
  * v0.3.16: mirrors RollbackDataBackup.BackupState — the data lifeline that
  * archives everything into Downloads before ANY rollback way (v0.3.17: the
  * destructive steps wait for it to land, and a failure stops the rollback).
+ * v0.3.20 adds [Skipped]: the user EXPLICITLY chose a backup-less rollback
+ * after the data-loss warning — the rollback runs, the sheet shows a warning
+ * card instead of a success one.
  */
 sealed interface BackupStateUi {
     data object Idle : BackupStateUi
     data object Creating : BackupStateUi
     data class Done(val fileName: String) : BackupStateUi
     data class Failed(val message: String) : BackupStateUi
+    data object Skipped : BackupStateUi
+}
+
+/**
+ * v0.3.20 — which versions can actually LOAD a data backup back in. A
+ * rollback archives the data BEFORE the uninstall, but restoring it needs
+ * restore code inside the version that is being installed — the archive
+ * cannot load itself. v0.3.20 ships the hardened restore path (fresh
+ * archive every time, readable-verified startup sweep, SAF-picked manual
+ * restore, courier mirror into Downloads), and v0.3.19 already restored
+ * through the helper's push. Anything OLDER than v0.3.19 either restores
+ * best-effort (v0.3.17–v0.3.18) or has no restore code at all (≤ v0.3.16).
+ *
+ * The rollback sheet reads this constant to warn BEFORE an unsupported
+ * rollback deletes data it cannot hand back (v0.3.20 item 6).
+ */
+object RollbackSupport {
+    /** First version whose rollback-data restore is complete and hardened. */
+    const val DATA_BACKUP_SINCE = "0.3.20"
+
+    /** First version that has any restore code at all (the helper's push). */
+    const val RESTORE_PUSH_SINCE = "0.3.17"
+
+    /** Dotted-version compare: "0.3.9" < "0.3.10" < "0.3.20". */
+    fun atLeast(version: String, since: String): Boolean {
+        val a = version.split('.').map { it.trim().toIntOrNull() ?: 0 }
+        val b = since.split('.').map { it.trim().toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return true
+    }
+
+    /** Full restore guarantee (backup + automatic load-back) for [version]. */
+    fun supportsDataBackup(version: String): Boolean =
+        atLeast(version, DATA_BACKUP_SINCE)
+
+    /** Any restore code at all (the helper's push) for [version]. */
+    fun supportsRestorePush(version: String): Boolean =
+        atLeast(version, RESTORE_PUSH_SINCE)
 }
 
 /**
@@ -216,7 +262,7 @@ fun RollbackSheet(
     method: RollbackMethodUi?,
     helperInstalled: Boolean,
     onLoadVersions: (force: Boolean) -> Unit,
-    onRollbackTo: (RollbackVersionUi, RollbackMethodUi?) -> Unit,
+    onRollbackTo: (RollbackVersionUi, RollbackMethodUi?, skipBackup: Boolean) -> Unit,
     onRetryDownload: () -> Unit,
     onOpenInstaller: () -> Unit,
     onUninstall: () -> Unit,
@@ -243,6 +289,13 @@ fun RollbackSheet(
     storageGrantDenied: Boolean = false,
     /** Opens the system's per-app settings page (the “don't ask again” escape). */
     onOpenAppSettings: () -> Unit = {},
+    // ---- v0.3.20 ----
+    /**
+     * Opens the system file picker so the user can restore a downloaded
+     * `oneCR-data-backup-*.zip` by hand — the guaranteed route when the
+     * helper's automatic push never reached the (re)installed app.
+     */
+    onRestoreBackupFile: () -> Unit = {},
 ) {
     // The list loads itself the first time the sheet opens (and stays cached
     // in the coordinator afterwards — re-opening never re-fetches).
@@ -277,6 +330,17 @@ fun RollbackSheet(
     var pending by remember { mutableStateOf<RollbackVersionUi?>(null) }
     var confirmingAgain by remember { mutableStateOf(false) }
 
+    // v0.3.20 item 2: the user may choose to roll back WITHOUT a data
+    // backup — the checkbox lives in the first warning dialog, the final
+    // confirm dialog turns into the explicit data-loss acknowledgement.
+    var skipBackupChosen by remember { mutableStateOf(false) }
+
+    // v0.3.20 item 1: when the media/storage grant for the Downloads backup
+    // is missing (first try denied, or "don't ask again" left it off), EVERY
+    // tap of a row's Roll back button asks for the permission first — the
+    // dialogs open only after the grant is in.
+    var storageGateFor by remember { mutableStateOf<RollbackVersionUi?>(null) }
+
     // v0.3.13: the way-chooser state — only for targets Android refuses.
     var choosingMethod by remember { mutableStateOf<RollbackVersionUi?>(null) }
     // v0.3.17: the helper is THE recommended way (the bridge is gone) — the
@@ -310,7 +374,12 @@ fun RollbackSheet(
         RollbackWarningDialog(
             version = chosen,
             currentVersion = currentVersion,
-            onCancel = { pending = null },
+            skipBackupInitially = skipBackupChosen,
+            onSkipBackupChange = { skipBackupChosen = it },
+            onCancel = {
+                pending = null
+                skipBackupChosen = false
+            },
             onContinue = { confirmingAgain = true },
         )
     }
@@ -318,14 +387,20 @@ fun RollbackSheet(
         RollbackConfirmDialog(
             version = chosen,
             currentVersion = currentVersion,
+            skipBackup = skipBackupChosen,
+            backupUnsupported = !chosen.isNewer && !chosen.isCurrent &&
+                !RollbackSupport.supportsDataBackup(chosen.version),
             onCancel = {
                 confirmingAgain = false
                 pending = null
+                skipBackupChosen = false
             },
             onConfirm = {
                 confirmingAgain = false
                 val target = chosen
+                val skip = skipBackupChosen
                 pending = null
+                skipBackupChosen = false
                 // v0.3.13: a target Android will refuse (older version) gets
                 // the way-chooser — every route ends in an uninstall, and the
                 // user picks who runs it. Forward installs skip the chooser.
@@ -333,11 +408,29 @@ fun RollbackSheet(
                 // through the device credential gate — the destructive
                 // rollback never begins unverified.
                 if (target.isNewer || target.isCurrent) {
-                    onRollbackTo(target, null)
+                    onRollbackTo(target, null, skip)
                 } else {
                     withCredentialVerification { choosingMethod = target }
                 }
             },
+        )
+    }
+    // v0.3.20 item 1: the storage-gate dialog behind a denied first ask —
+    // Grant re-fires the permission request, App settings covers the
+    // "don't ask again" state, and closing it keeps the sheet untouched.
+    storageGateFor?.let { target ->
+        StorageGateDialog(
+            version = target,
+            denied = storageGrantDenied,
+            onGrant = {
+                storageGateFor = null
+                onRequestStorageGrant()
+            },
+            onOpenSettings = {
+                storageGateFor = null
+                onOpenAppSettings()
+            },
+            onDismiss = { storageGateFor = null },
         )
     }
     choosingMethod?.let { target ->
@@ -345,11 +438,16 @@ fun RollbackSheet(
             version = target,
             currentVersion = currentVersion,
             selected = chosenMethod,
+            skipBackup = skipBackupChosen,
             onSelect = { chosenMethod = it },
-            onCancel = { choosingMethod = null },
+            onCancel = {
+                choosingMethod = null
+                skipBackupChosen = false
+            },
             onContinue = {
                 choosingMethod = null
-                onRollbackTo(target, chosenMethod)
+                onRollbackTo(target, chosenMethod, skipBackupChosen)
+                skipBackupChosen = false
             },
         )
     }
@@ -437,6 +535,30 @@ fun RollbackSheet(
                 }
             }
 
+            // v0.3.20: the manual restore door — pick a downloaded
+            // oneCR-data-backup zip through the system file picker (SAF needs
+            // no permission on any Android version) and the app unpacks it,
+            // restarts, and lands exactly where the user left off. The
+            // guaranteed route when the helper's automatic push missed the
+            // reinstalled app.
+            if (filter != RollbackSheetFilter.NEWER_ONLY) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Reinstalling or rolled back already?",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onRestoreBackupFile) {
+                        Text("Restore a data backup")
+                    }
+                }
+            }
+
             // v0.3.16/17: the data lifeline's progress — every rollback way
             // runs it, and nothing destructive starts before it lands. The
             // line rides above the version list so it stays visible no matter
@@ -519,6 +641,38 @@ fun RollbackSheet(
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             minLines = 2,
                             maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                // v0.3.20: the user chose and confirmed a backup-less rollback.
+                // Amber warning — visible for the whole attempt, never mistaken
+                // for a completed backup.
+                BackupStateUi.Skipped -> Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            "Backup skipped at your request — the uninstall deletes every " +
+                                "recording, setting and log, and nothing brings them back.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            minLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
@@ -612,7 +766,9 @@ fun RollbackSheet(
                     currentVersion = currentVersion,
                     downloading = progress?.running == true,
                     filter = filter,
+                    storageGateNeeded = needsStorageGrant,
                     onSelect = { pending = it },
+                    onSelectThroughStorageGate = { storageGateFor = it },
                     onShowNotes = { notesFor = it },
                 )
             }
@@ -628,7 +784,9 @@ private fun VersionList(
     currentVersion: String,
     downloading: Boolean,
     filter: RollbackSheetFilter,
+    storageGateNeeded: Boolean,
     onSelect: (RollbackVersionUi) -> Unit,
+    onSelectThroughStorageGate: (RollbackVersionUi) -> Unit,
     onShowNotes: (RollbackVersionUi) -> Unit,
 ) {
     // v0.3.16: the slice — the update page lists only NEWER releases, the
@@ -665,7 +823,17 @@ private fun VersionList(
                 release = release,
                 newest = release.version == releases.first().version,
                 downloading = downloading,
-                onClick = { onSelect(release) },
+                // v0.3.20 item 1: when the storage grant for the data backup
+                // is missing, EVERY tap on a Roll back button asks for the
+                // permission first (the warning dialogs wait for the grant).
+                // Newer targets install in place — no backup, no gate.
+                onClick = {
+                    if (!release.isNewer && !release.isCurrent && storageGateNeeded) {
+                        onSelectThroughStorageGate(release)
+                    } else {
+                        onSelect(release)
+                    }
+                },
                 onShowNotes = { onShowNotes(release) },
             )
         }
@@ -1189,12 +1357,15 @@ private fun RollbackBlockedCard(
  * no matter what; the user picks who runs it). The two ways mirror the
  * coordinator's RollbackMethod and exist so each can be tested in turn.
  * v0.3.14: the direct-install test option is gone — it could only fail.
+ * v0.3.20: when the user chose the no-backup route, both descriptions drop
+ * the backup promise and the dialog opens with the data-loss line.
  */
 @Composable
 private fun RollbackMethodChooserDialog(
     version: RollbackVersionUi,
     currentVersion: String,
     selected: RollbackMethodUi,
+    skipBackup: Boolean,
     onSelect: (RollbackMethodUi) -> Unit,
     onCancel: () -> Unit,
     onContinue: () -> Unit,
@@ -1203,27 +1374,40 @@ private fun RollbackMethodChooserDialog(
     // data") gone. The HELPER way is the RECOMMENDED route: it is the most
     // automatic one AND the only one that brings the data backup back into
     // the reinstalled app on its own. EVERY way takes the data backup before
-    // anything is deleted.
+    // anything is deleted — unless the user explicitly skipped it (v0.3.20).
     val options = buildList {
         add(
             Triple(
                 RollbackMethodUi.HELPER,
                 "Helper app (Recommended)",
-                "A tiny companion app is installed first (bundled — no download). It saves " +
-                    "the APK AND your data backup, uninstalls oneCR, opens the " +
-                    "v${version.version} installer by itself and hands your data back when " +
-                    "the older version is in — the backup restores automatically.",
+                if (skipBackup) {
+                    "A tiny companion app is installed first (bundled — no download). It saves " +
+                        "the APK, uninstalls oneCR and opens the v${version.version} installer by " +
+                        "itself. NO data backup is made — everything is deleted with the app."
+                } else {
+                    "A tiny companion app is installed first (bundled — no download). It saves " +
+                        "the APK AND your data backup, uninstalls oneCR, opens the " +
+                        "v${version.version} installer by itself and hands your data back when " +
+                        "the older version is in — the backup restores automatically."
+                },
             ),
         )
         add(
             Triple(
                 RollbackMethodUi.MANUAL,
                 "Manual — Downloads folder",
-                "The v${version.version} APK stays in your Downloads and a full data backup " +
-                    "is written next to it. oneCR offers the uninstall right here; " +
-                    "afterwards you tap the oneCR-v${version.version}.apk notification or " +
-                    "the file in Downloads to install. The backup restores automatically " +
-                    "once the older version is running.",
+                if (skipBackup) {
+                    "The v${version.version} APK stays in your Downloads folder. oneCR offers " +
+                        "the uninstall right here; afterwards you tap the " +
+                        "oneCR-v${version.version}.apk notification or the file in Downloads to " +
+                        "install. NO data backup is made — everything is deleted with the app."
+                } else {
+                    "The v${version.version} APK stays in your Downloads and a full data backup " +
+                        "is written next to it. oneCR offers the uninstall right here; " +
+                        "afterwards you tap the oneCR-v${version.version}.apk notification or " +
+                        "the file in Downloads to install. The backup restores automatically " +
+                        "once the older version is running."
+                },
             ),
         )
     }
@@ -1240,6 +1424,16 @@ private fun RollbackMethodChooserDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
+                if (skipBackup) {
+                    Text(
+                        "Backup skipped at your request — the uninstall deletes every " +
+                            "recording, setting and log.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
                 options.forEach { (way, title, detail) ->
                     Row(
                         verticalAlignment = Alignment.Top,
@@ -1282,15 +1476,28 @@ private fun RollbackMethodChooserDialog(
  * user taps a version in the sheet — v0.3.14 says "Update" for a NEWER
  * target (installs in place, data survives) and keeps the full downgrade
  * warning for an older one.
+ *
+ * v0.3.20 adds two things for an older target:
+ *
+ *  - item 2: the "Roll back WITHOUT a data backup" checkbox — off by
+ *    default, checked state carried into the final confirm and the way
+ *    chooser, and the line says plainly what is lost;
+ *  - item 6: when the target is OLDER than the first version that can load
+ *    a data backup back in ([RollbackSupport.DATA_BACKUP_SINCE]), a red
+ *    warning explains that the backup is still created and kept, but THAT
+ *    version cannot restore it automatically — data does not survive.
  */
 @Composable
 private fun RollbackWarningDialog(
     version: RollbackVersionUi,
     currentVersion: String,
+    skipBackupInitially: Boolean,
+    onSkipBackupChange: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onContinue: () -> Unit,
 ) {
     val older = !version.isNewer && !version.isCurrent
+    val unsupported = older && !RollbackSupport.supportsDataBackup(version.version)
     AlertDialog(
         onDismissRequest = onCancel,
         icon = { Icon(imageVector = Icons.Filled.History, contentDescription = null) },
@@ -1308,17 +1515,38 @@ private fun RollbackWarningDialog(
                         "Rolling back re-introduces bugs fixed since then. Anything written " +
                             "by newer versions — settings, logs, recordings — may not survive.",
                     )
+                    if (unsupported) {
+                        Text(
+                            if (RollbackSupport.supportsRestorePush(version.version)) {
+                                "v${version.version} restores a data backup only partially — " +
+                                    "it can miss files or drop changes made after that release. " +
+                                    "The backup is still created and kept in Downloads, but THIS " +
+                                    "version cannot load it back completely."
+                            } else {
+                                "v${version.version} cannot restore a data backup at all — it " +
+                                    "predates the restore system. The backup is still created and " +
+                                    "kept in Downloads as a manual lifeline, but THIS version " +
+                                    "starts empty: recordings, settings and logs do not come back."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                     // v0.3.17: one contract for every way — a full data
                     // backup is taken BEFORE anything is deleted, and the
                     // helper carries it back into the reinstalled app for
-                    // the automatic restore.
-                    Text(
-                        "You will pick HOW in the next step. Both ways uninstall oneCR first " +
-                            "(Android refuses an older versionCode otherwise) — and BOTH take " +
-                            "a complete data backup BEFORE anything is deleted. When the " +
-                            "older version is running again, oneCR finds the backup and " +
-                            "restores everything automatically.",
-                    )
+                    // the automatic restore. (v0.3.20: the checkbox below
+                    // is the ONE way out of that contract.)
+                    if (!unsupported) {
+                        Text(
+                            "You will pick HOW in the next step. Both ways uninstall oneCR first " +
+                                "(Android refuses an older versionCode otherwise) — and BOTH take " +
+                                "a complete data backup BEFORE anything is deleted. When the " +
+                                "older version is running again, oneCR finds the backup and " +
+                                "restores everything automatically.",
+                        )
+                    }
                 } else {
                     Text("v${version.version} is newer than your v$currentVersion.")
                     Text(
@@ -1326,6 +1554,30 @@ private fun RollbackWarningDialog(
                             "build — an update, not a roll back. Your data stays in place; " +
                             "the system installer asks for the final confirmation.",
                     )
+                }
+                if (older) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSkipBackupChange(!skipBackupInitially) },
+                    ) {
+                        Checkbox(
+                            checked = skipBackupInitially,
+                            onCheckedChange = { onSkipBackupChange(it) },
+                        )
+                        Text(
+                            "Don't create a data backup — delete everything " +
+                                "(I understand nothing comes back)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (skipBackupInitially) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(start = 2.dp),
+                        )
+                    }
                 }
             }
         },
@@ -1342,11 +1594,16 @@ private fun RollbackWarningDialog(
  * Warning two of two: the final confirmation. Deliberately plain — one
  * question, one irreversible verb — so the second tap is a decision, not a
  * reflex. v0.3.14: the verb matches the direction ("roll back" vs "update").
+ * v0.3.20: when the user chose the backup-less route, the plain line turns
+ * into the explicit data-loss acknowledgement and the confirm button says
+ * what is actually about to happen.
  */
 @Composable
 private fun RollbackConfirmDialog(
     version: RollbackVersionUi,
     currentVersion: String,
+    skipBackup: Boolean,
+    backupUnsupported: Boolean,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -1362,15 +1619,42 @@ private fun RollbackConfirmDialog(
         },
         title = { Text("Are you sure?") },
         text = {
-            Text(
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (older) {
-                    "You are about to download oneCR v${version.version} and replace your " +
-                        "v$currentVersion with it. This cannot be undone automatically."
+                    Text(
+                        "You are about to download oneCR v${version.version} and replace your " +
+                            "v$currentVersion with it. This cannot be undone automatically.",
+                    )
+                    if (skipBackup) {
+                        Text(
+                            "NO data backup will be created. Uninstalling oneCR deletes every " +
+                                "recording, every setting and every log permanently — nothing " +
+                                "can recover them.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    // v0.3.20 item 6: the target cannot load a data backup
+                    // back in — the warning from the first dialog stays in
+                    // front of the final tap too.
+                    if (backupUnsupported && !skipBackup) {
+                        Text(
+                            "v${version.version} cannot restore a data backup completely — " +
+                                "the archive is still created and kept in Downloads, but THIS " +
+                                "version starts without your recordings, settings and logs.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 } else {
-                    "You are about to download oneCR v${version.version} and update your " +
-                        "v$currentVersion to it."
-                },
-            )
+                    Text(
+                        "You are about to download oneCR v${version.version} and update your " +
+                            "v$currentVersion to it.",
+                    )
+                }
+            }
         },
         confirmButton = {
             Button(
@@ -1379,10 +1663,79 @@ private fun RollbackConfirmDialog(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError,
                 ),
-            ) { Text(if (older) "Yes, roll back" else "Yes, update") }
+            ) {
+                Text(
+                    when {
+                        older && skipBackup -> "Yes, roll back WITHOUT backup"
+                        older -> "Yes, roll back"
+                        else -> "Yes, update"
+                    },
+                )
+            }
         },
         dismissButton = {
             TextButton(onClick = onCancel) { Text("Keep v$currentVersion") }
+        },
+    )
+}
+
+/**
+ * v0.3.20 item 1 — the storage gate. The first permission ask was denied
+ * (or "don't ask again" left it off), so instead of letting a rollback
+ * start and die at the backup, EVERY Roll back tap opens this dialog:
+ * what the permission is for, Grant to ask again, and — once Android
+ * stopped showing its own dialog — the app-settings escape.
+ */
+@Composable
+private fun StorageGateDialog(
+    version: RollbackVersionUi,
+    denied: Boolean,
+    onGrant: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+            )
+        },
+        title = { Text("Storage access needed first") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Before anything is deleted, the rollback writes your data backup " +
+                        "(oneCR-data-backup-*.zip) into the Downloads folder. This Android " +
+                        "version needs oneCR's storage permission for that write.",
+                )
+                Text(
+                    "Grant it, then tap Roll back on v${version.version} again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (denied) {
+                    Text(
+                        "Android stopped asking for this permission — reopen it from oneCR's " +
+                            "app settings page if Grant does nothing.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onGrant) { Text("Grant storage access") }
+        },
+        dismissButton = {
+            Row {
+                if (denied) {
+                    TextButton(onClick = onOpenSettings) { Text("App settings") }
+                }
+                TextButton(onClick = onDismiss) { Text("Not now") }
+            }
         },
     )
 }
