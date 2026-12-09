@@ -64,13 +64,21 @@
         "Permission denied" and the rollback stopped. READ rides along for
         the same versions: after the reinstall, the startup restore sweep
         reads the archive straight out of Downloads.
+
+        v0.3.20: READ now stretches to Android 12 (maxSdkVersion 32). The
+        freshly reinstalled app no longer OWNS the pre-uninstall Downloads
+        archive — scoped storage orphans it — so the startup restore sweep
+        can only FIND it when the media/storage grant widens its MediaStore
+        query beyond the app's own contributions. Android 13+ stopped
+        granting blanket access on purpose: there the helper's courier push
+        and the SAF-picked "Restore a data backup" route take over.
     -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
+        android:maxSdkVersion="32" />
 
     <!--
         Package visibility (no QUERY_ALL_PACKAGES): only the Shizuku bridge and the
