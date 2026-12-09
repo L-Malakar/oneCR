@@ -74,6 +74,14 @@ object RollbackDataBackup {
         /** [name] is the display name in Downloads (null = legacy path kept quiet). */
         data class Done(val fileName: String) : BackupState
         data class Failed(val message: String) : BackupState
+
+        /**
+         * v0.3.20: the user EXPLICITLY chose "roll back without a data
+         * backup" and confirmed the data-loss warning. The rollback runs;
+         * the sheet shows a warning card so nobody mistakes a skipped
+         * lifeline for a completed one.
+         */
+        data object Skipped : BackupState
     }
 
     private const val BACKUP_PREFIX = "oneCR-data-backup"
@@ -108,34 +116,80 @@ object RollbackDataBackup {
      * Archives the app's data: first the private staging copy (the helper's
      * courier payload), then the user-visible Downloads archive. Returns the
      * Downloads archive's display name on success.
+     *
+     * v0.3.20 — two guarantees the user asked for:
+     *
+     *  1. the staging copy is ALWAYS rebuilt fresh. The reuse shortcut above
+     *     it could re-ship an archive of data the user has since changed —
+     *     a rollback must put the app back to EXACTLY where the user left
+     *     it, and "left it" is right now, not whenever the last attempt ran;
+     *  2. before the new archive is written, EVERY older oneCR backup zip
+     *     is deleted from Downloads ([deletePreviousBackups]) — one backup,
+     *     the newest, always; an old archive can never be mistaken for the
+     *     lifeline or eat the user's storage.
      */
     suspend fun createBackup(context: Context, currentVersion: String): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
+                deletePreviousBackups(context)
                 val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
                 val name = "$BACKUP_PREFIX-v${currentVersion.replace('.', '.')}-$stamp.zip"
                 val staging = stagingFile(context)
-                if (staging.exists() && staging.length() > 0L && isReadableZipArchive(staging)) {
-                    // A staging copy from an earlier attempt this session is
-                    // reused as the courier payload; the Downloads archive is
-                    // still (re)written with the fresh name. v0.3.19: the
-                    // reuse is gated on a real, openable archive — a staging
-                    // file truncated by an earlier failed run is rebuilt, not
-                    // propagated.
-                    writeArchiveFrom(context, staging, name)
-                } else {
-                    staging.parentFile?.mkdirs()
-                    staging.delete()
-                    ZipOutputStream(staging.outputStream().buffered()).use { zip ->
-                        zipAll(zip, collectSources(context))
-                    }
-                    if (staging.length() == 0L) error("nothing to back up — the app has no data yet")
-                    check(isReadableZipArchive(staging)) { "the backup archive did not close cleanly — retry the rollback" }
-                    writeArchiveFrom(context, staging, name)
+                staging.parentFile?.mkdirs()
+                staging.delete()
+                ZipOutputStream(staging.outputStream().buffered()).use { zip ->
+                    zipAll(zip, collectSources(context))
                 }
+                if (staging.length() == 0L) error("nothing to back up — the app has no data yet")
+                check(isReadableZipArchive(staging)) { "the backup archive did not close cleanly — retry the rollback" }
+                writeArchiveFrom(context, staging, name)
                 name
             }
         }
+
+    /**
+     * v0.3.20: removes every oneCR data-backup zip that already sits in the
+     * public Downloads folder, old-versioned or not. Runs BEFORE a fresh
+     * backup is created, so exactly one archive — the one that is about to
+     * be written — is ever present. Best effort everywhere: a file another
+     * app holds open or an entry the system resolver misses is skipped, not
+     * fatal (the new archive still gets its own fresh name).
+     */
+    fun deletePreviousBackups(context: Context) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val resolver = context.contentResolver
+                resolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Downloads._ID),
+                    "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? AND ${MediaStore.Downloads.IS_PENDING} = 0",
+                    arrayOf("$BACKUP_PREFIX%"),
+                    null,
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        runCatching {
+                            resolver.delete(
+                                android.content.ContentUris.withAppendedId(
+                                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                    id,
+                                ),
+                                null,
+                                null,
+                            )
+                        }
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val downloads = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS,
+                )
+                downloads?.listFiles { f -> f.isFile && f.name.startsWith(BACKUP_PREFIX) }
+                    ?.forEach { runCatching { it.delete() } }
+            }
+        }
+    }
 
     /**
      * v0.3.19: opens the file's central directory before it is trusted as a
@@ -342,6 +396,28 @@ object RollbackDataBackup {
             context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
 
+    /**
+     * v0.3.20: can the CURRENT install read the shared Downloads collection
+     * via MediaStore — the exact ability the post-rollback restore sweep
+     * needs to find an archive its pre-uninstall self wrote (a fresh install
+     * no longer "owns" that file, so without this grant the sweep answers
+     * nothing on Android 10+ and the restore depends on the helper's push).
+     *
+     *  - Android 8–9: the WRITE grant covers reading the archive file too;
+     *  - Android 10–12: READ_EXTERNAL_STORAGE widens the MediaStore query
+     *    beyond the app's own contributions;
+     *  - Android 13+: the platform stops granting blanket access — the
+     *    SAF-picked restore ([restoreBackup] with a picked file) is the
+     *    guaranteed route there.
+     */
+    fun canReadSharedDownloads(context: Context): Boolean = when {
+        Build.VERSION.SDK_INT < 29 -> legacyStorageGranted(context)
+        Build.VERSION.SDK_INT <= 32 ->
+            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        else -> false
+    }
+
     /** Where a fresh backup shows up, for the sheet's copy. */
     const val BACKUP_LOCATION_HINT = "Downloads"
 
@@ -485,6 +561,20 @@ object RollbackDataBackup {
                         MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                         id,
                     )
+                    // v0.3.20: prove the archive is actually openable BEFORE
+                    // promising a restore. A scoped-storage orphan this fresh
+                    // install cannot read (Android hides other apps' Downloads
+                    // files without the media grant) used to surface as a
+                    // restore that failed at the first byte — now the sweep
+                    // just moves on to the next candidate or answers null.
+                    val readable = runCatching {
+                        resolver.openInputStream(uri)?.use { stream ->
+                            // One byte read is enough — the zip validity check
+                            // happens inside restoreFromStream anyway.
+                            stream.read() >= 0
+                        } ?: false
+                    }.getOrDefault(false)
+                    if (!readable) continue
                     return@runCatching PendingRestore(fileName = name, uri = uri, file = null)
                 }
                 null
