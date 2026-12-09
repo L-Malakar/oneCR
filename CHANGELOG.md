@@ -4,6 +4,72 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.20] — 2026-12-09
+
+The backup round-trip release: the storage permission asks again on every
+Roll back tap after a first denial, a no-backup choice is warned and
+confirmed, every rollback leaves exactly ONE backup zip in Downloads (old
+ones deleted first), the hard half — loading the backup into the old
+version — gains three independent routes (helper Downloads mirror, push
+retries + longer grace, a permission-free SAF restore door), and a target
+version that cannot restore a backup warns BEFORE anything is deleted.
+The README documents the support window: **data backup on rollback works
+perfectly from v0.3.20** (v0.3.19 restores through the helper push only;
+v0.3.17–v0.3.18 best-effort; v0.3.16 and older cannot restore at all and
+can be dropped from GitHub).
+
+### Added
+- **Storage gate on every Roll back tap** (item 1) — after the first-try
+  denial, each tap of a Roll back row opens "Storage access needed first"
+  (what the permission is for: the Downloads backup zip) with Grant /
+  App settings; the rollback dialogs only continue once the grant is in.
+  The launcher asks READ alongside WRITE — the grant the post-rollback
+  restore sweep needs to find the (no-longer-owned) archive on Android
+  10–12 (manifest READ now `maxSdkVersion 32`).
+- **Roll back without a data backup** (item 2) — a "Don't create a data
+  backup" checkbox in the first warning dialog; the final confirmation
+  becomes the explicit data-loss acknowledgement ("Yes, roll back WITHOUT
+  backup"), the way-chooser drops the backup promise, an amber "Backup
+  skipped at your request" card rides the sheet, and the skip belongs to
+  one rollback only (the gate re-arms for the next attempt).
+- **Helper Downloads mirror** (item 4) — after the rollback lands, the
+  helper mirrors the courier zip into public Downloads as
+  `oneCR-data-backup.zip` (replacing its own previous mirror): a normal
+  Downloads file the startup sweep (with the media grant) and the user's
+  file manager can both reach even when the push missed. Legacy Android
+  8–9 mirrors need the helper's new WRITE declaration; best effort.
+- **Restore push retries + longer courier life** (item 4) — the helper's
+  data hand-back retries up to five times (1.2 s apart) while the fresh
+  install settles, and the helper stays alive 60 s (was 25 s) so a large
+  recordings library unpacks before its content provider closes.
+- **"Restore a data backup" in the rollback sheet** (item 4) — the system
+  file picker (SAF: no permission on any Android version) unpacks a picked
+  archive, marks it restored, deletes the Downloads copy and restarts into
+  the recovered data; progress rides the sheet's backup card.
+- **Unsupported-target warning** (item 6) — a target older than the first
+  fully-restorable release warns in red ("cannot restore a data backup at
+  all" for v0.3.16−, "restores only partially" for v0.3.17–v0.3.18) in the
+  warning dialog, and the final confirmation keeps it visible.
+
+### Changed
+- **One backup, always the newest** (item 3) — `createBackup` deletes every
+  existing `oneCR-data-backup*.zip` from Downloads (MediaStore query on
+  Android 10+, direct file sweep on 8–9) BEFORE writing the fresh archive,
+  and the staging zip is rebuilt from live data on every attempt (the old
+  reuse shortcut could have re-shipped data the user changed since).
+- **Restore sweep readability probe** (item 4) — the Android 10+ startup
+  sweep opens each candidate archive before promising a restore; a
+  scoped-storage orphan the fresh install cannot read is skipped instead
+  of surfacing as a restore failing at the first byte.
+- **README documents the data-backup support window** (item 5) — from
+  v0.3.20 the rollback restores everything (databases, preferences, the
+  whole private files tree: recordings, logs, models, the embedded-ADB
+  identity) so the app lands exactly where the user left it, like an
+  update; GitHub releases v0.3.18 and older cannot support data backup
+  and are safe to remove.
+- Rollback helper bumped to **v1.4** (versionCode 5) with the mirror,
+  retries and grace changes; the bundled asset rides in the release APK.
+
 ## [0.3.19] — 2026-12-09
 
 The release that makes the rollback backup actually run clean — and
