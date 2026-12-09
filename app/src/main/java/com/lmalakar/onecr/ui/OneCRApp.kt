@@ -193,7 +193,8 @@ fun OneCRApp(container: AppContainer) {
     val rollbackTarget by container.updateCoordinator.rollbackTarget.collectAsState()
     val rollbackBlockedRaw by container.updateCoordinator.rollbackBlocked.collectAsState()
     val rollbackMethodRaw by container.updateCoordinator.rollbackMethod.collectAsState()
-    val helperInstalled by container.updateCoordinator.helperInstalled.collectAsState()
+    // v0.3.22: the retired helper's presence drives the cleanup card.
+    val retiredHelperInstalled by container.updateCoordinator.retiredHelperInstalled.collectAsState()
     // v0.3.21: the in-place downgrade's availability — the way-chooser leads
     // with it while the privilege bridge can run `pm install -r -d`.
     val inPlaceDowngradeAvailable by container.updateCoordinator
@@ -605,7 +606,7 @@ fun OneCRApp(container: AppContainer) {
                         rollbackProgress = rollbackProgressUi,
                         rollbackBlocked = rollbackBlockedUi,
                         rollbackMethod = rollbackMethodUi,
-                        rollbackHelperInstalled = helperInstalled,
+                        retiredHelperInstalled = retiredHelperInstalled,
                         onLoadRollbackVersions = { force ->
                             container.updateCoordinator.loadReleases(force)
                         },
@@ -619,10 +620,8 @@ fun OneCRApp(container: AppContainer) {
                         onRetryRollback = container.updateCoordinator::retryRollback,
                         onOpenRollbackInstaller = container.updateCoordinator::launchInstaller,
                         onUninstallForRollback = container.updateCoordinator::uninstallForRollback,
-                        onInstallRollbackHelper = container.updateCoordinator::installHelperNow,
-                        onOpenHelperRollback = container.updateCoordinator::handOffToHelper,
                         onOpenRollbackDownloads = container.updateCoordinator::openDownloads,
-                        onUseHelperForRollback = container.updateCoordinator::switchToHelperRoute,
+                        onRemoveRetiredHelper = container.updateCoordinator::uninstallRetiredHelper,
                         onRestoreBackupFile = {
                             restoreBackupPicker.launch(arrayOf("application/zip"))
                         },
@@ -866,7 +865,6 @@ fun OneCRApp(container: AppContainer) {
             blocked = rollbackBlockedUi,
             currentVersion = container.appInfo.versionName,
             method = rollbackMethodUi,
-            helperInstalled = helperInstalled,
             onLoadVersions = { force -> container.updateCoordinator.loadReleases(force) },
             onRollbackTo = { version, method, skipBackup ->
                 container.updateCoordinator.beginRollback(
@@ -877,11 +875,9 @@ fun OneCRApp(container: AppContainer) {
             },
             onRetryDownload = container.updateCoordinator::retryRollback,
             onOpenInstaller = container.updateCoordinator::launchInstaller,
-            onUninstall = container.updateCoordinator::uninstallCurrentVersion,
-            onInstallHelper = container.updateCoordinator::installHelperNow,
-            onOpenHelper = container.updateCoordinator::handOffToHelper,
+            onUninstall = container.updateCoordinator::uninstallForRollback,
             onOpenDownloads = container.updateCoordinator::openDownloads,
-            onUseHelperInstead = container.updateCoordinator::switchToHelperRoute,
+            onRemoveRetiredHelper = container.updateCoordinator::uninstallRetiredHelper,
             onDismiss = { showVersionsSheet = false },
             backup = backupUi,
             // v0.3.20: the manual restore door rides on this sheet too.
@@ -891,6 +887,8 @@ fun OneCRApp(container: AppContainer) {
             // v0.3.21: the in-place way leads the chooser while the bridge
             // can run `pm install -r -d`.
             inPlaceAvailable = inPlaceDowngradeAvailable,
+            // v0.3.22: the retired helper's cleanup card.
+            retiredHelperInstalled = retiredHelperInstalled,
             // v0.3.18: the Android 8–9 storage grant — the same lift the
             // Settings sheet gets, for rollbacks started from the update
             // page's "Other versions".
@@ -946,17 +944,16 @@ private fun RollbackVersionUi.toUpdateInfo() = UpdateInfo(
 // v0.3.13 — the rollback way's mapping between :app's coordinator
 // enum and the feature module's UI enum (no reverse dependency).
 // v0.3.21: IN_PLACE joins (the in-place shell downgrade).
+// v0.3.22: HELPER and MANUAL are gone — STEP_BY_STEP is their successor.
 
 private fun RollbackMethod?.toUiMethod(): RollbackMethodUi? = when (this) {
     RollbackMethod.IN_PLACE -> RollbackMethodUi.IN_PLACE
-    RollbackMethod.HELPER -> RollbackMethodUi.HELPER
-    RollbackMethod.MANUAL -> RollbackMethodUi.MANUAL
+    RollbackMethod.STEP_BY_STEP -> RollbackMethodUi.STEP_BY_STEP
     null -> null
 }
 
 private fun RollbackMethodUi?.toCoordinatorMethod(): RollbackMethod? = when (this) {
     RollbackMethodUi.IN_PLACE -> RollbackMethod.IN_PLACE
-    RollbackMethodUi.HELPER -> RollbackMethod.HELPER
-    RollbackMethodUi.MANUAL -> RollbackMethod.MANUAL
+    RollbackMethodUi.STEP_BY_STEP -> RollbackMethod.STEP_BY_STEP
     null -> null
 }
