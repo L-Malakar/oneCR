@@ -199,6 +199,9 @@ fun SettingsScreen(
     onUseHelperForRollback: () -> Unit,
     // v0.3.20: the manual restore door (SAF pick of a downloaded backup).
     onRestoreBackupFile: () -> Unit,
+    // v0.3.21: the in-place downgrade's availability (a live privilege
+    // bridge) — forwarded to the sheet's way chooser.
+    inPlaceDowngradeAvailable: Boolean,
     // v0.3.16/17: the data lifeline, mapped for the sheet.
     rollbackBackup: BackupStateUi?,
     // v0.3.13: the standalone uninstaller (Danger zone section). v0.3.15
@@ -299,6 +302,7 @@ fun SettingsScreen(
                 onOpenRollbackDownloads = onOpenRollbackDownloads,
                 onUseHelperForRollback = onUseHelperForRollback,
                 onRestoreBackupFile = onRestoreBackupFile,
+                inPlaceDowngradeAvailable = inPlaceDowngradeAvailable,
                 onUninstallApp = onUninstallApp,
                 onResetApp = onResetApp,
                 autoRemindEnabled = autoRemindEnabled,
@@ -381,6 +385,9 @@ private fun RootSettings(
     onUseHelperForRollback: () -> Unit,
     // v0.3.20: the manual restore door (SAF pick of a downloaded backup).
     onRestoreBackupFile: () -> Unit,
+    // v0.3.21: the in-place downgrade's availability (a live privilege
+    // bridge) — forwarded to the sheet's way chooser.
+    inPlaceDowngradeAvailable: Boolean,
     // v0.3.13: the standalone uninstaller (Danger zone section). v0.3.15
     // adds the factory-reset entry beside it.
     onUninstallApp: () -> Unit,
@@ -851,6 +858,9 @@ private fun RootSettings(
             // v0.3.20: the manual restore door (SAF pick of a downloaded
             // oneCR-data-backup zip).
             onRestoreBackupFile = onRestoreBackupFile,
+            // v0.3.21: the in-place way leads the chooser while the bridge
+            // can run `pm install -r -d`.
+            inPlaceAvailable = inPlaceDowngradeAvailable,
         )
     }
 
