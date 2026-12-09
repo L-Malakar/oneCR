@@ -189,7 +189,7 @@ fun SettingsScreen(
     rollbackMethod: RollbackMethodUi?,
     rollbackHelperInstalled: Boolean,
     onLoadRollbackVersions: (force: Boolean) -> Unit,
-    onRollbackTo: (RollbackVersionUi, RollbackMethodUi?) -> Unit,
+    onRollbackTo: (RollbackVersionUi, RollbackMethodUi?, skipBackup: Boolean) -> Unit,
     onRetryRollback: () -> Unit,
     onOpenRollbackInstaller: () -> Unit,
     onUninstallForRollback: () -> Unit,
@@ -197,6 +197,8 @@ fun SettingsScreen(
     onOpenHelperRollback: () -> Unit,
     onOpenRollbackDownloads: () -> Unit,
     onUseHelperForRollback: () -> Unit,
+    // v0.3.20: the manual restore door (SAF pick of a downloaded backup).
+    onRestoreBackupFile: () -> Unit,
     // v0.3.16/17: the data lifeline, mapped for the sheet.
     rollbackBackup: BackupStateUi?,
     // v0.3.13: the standalone uninstaller (Danger zone section). v0.3.15
@@ -296,6 +298,7 @@ fun SettingsScreen(
                 onOpenHelperRollback = onOpenHelperRollback,
                 onOpenRollbackDownloads = onOpenRollbackDownloads,
                 onUseHelperForRollback = onUseHelperForRollback,
+                onRestoreBackupFile = onRestoreBackupFile,
                 onUninstallApp = onUninstallApp,
                 onResetApp = onResetApp,
                 autoRemindEnabled = autoRemindEnabled,
@@ -368,7 +371,7 @@ private fun RootSettings(
     rollbackMethod: RollbackMethodUi?,
     rollbackHelperInstalled: Boolean,
     onLoadRollbackVersions: (force: Boolean) -> Unit,
-    onRollbackTo: (RollbackVersionUi, RollbackMethodUi?) -> Unit,
+    onRollbackTo: (RollbackVersionUi, RollbackMethodUi?, skipBackup: Boolean) -> Unit,
     onRetryRollback: () -> Unit,
     onOpenRollbackInstaller: () -> Unit,
     onUninstallForRollback: () -> Unit,
@@ -376,6 +379,8 @@ private fun RootSettings(
     onOpenHelperRollback: () -> Unit,
     onOpenRollbackDownloads: () -> Unit,
     onUseHelperForRollback: () -> Unit,
+    // v0.3.20: the manual restore door (SAF pick of a downloaded backup).
+    onRestoreBackupFile: () -> Unit,
     // v0.3.13: the standalone uninstaller (Danger zone section). v0.3.15
     // adds the factory-reset entry beside it.
     onUninstallApp: () -> Unit,
@@ -843,6 +848,9 @@ private fun RootSettings(
             onRequestStorageGrant = onRequestStorageGrant,
             storageGrantDenied = storageGrantDenied,
             onOpenAppSettings = onOpenAppSettings,
+            // v0.3.20: the manual restore door (SAF pick of a downloaded
+            // oneCR-data-backup zip).
+            onRestoreBackupFile = onRestoreBackupFile,
         )
     }
 
