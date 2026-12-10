@@ -98,8 +98,11 @@ tasks.withType<KotlinCompile>().configureEach {
     }
 }
 
-// v0.3.22: the bundled rollback-helper asset and its export task are gone
-// with the helper itself — the step-by-step rollback needs no second app.
+// v0.3.23: the rollback helper's APK rides inside the main app again —
+// app/src/main/assets/oneCR-rollback-helper.apk — so the guided way can be
+// offered offline. Build the helper FIRST (its exportReleaseApk task copies
+// the APK into the assets) and then :app:
+//   ./gradlew :rollback-helper:exportReleaseApk :app:assembleRelease
 
 dependencies {
     implementation(project(":core:common"))
