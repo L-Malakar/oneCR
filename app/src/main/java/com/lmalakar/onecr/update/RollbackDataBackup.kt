@@ -2,6 +2,7 @@ package com.lmalakar.onecr.update
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -88,6 +89,85 @@ object RollbackDataBackup {
     /** Download staging for APKs — transient, never archived. */
     private const val UPDATES_DIR = "updates"
     private const val BUFFER = 64 * 1024
+
+    // ------------------------------------------------------------------
+    // v0.3.23 — the rollback helper contract (docs/ROLLBACK-PLAN.md §4)
+    // ------------------------------------------------------------------
+
+    /** The helper's package — the guide that survives oneCR's uninstall. */
+    const val HELPER_PACKAGE = "com.lmalakar.onecr.rollbackhelper"
+
+    /** The helper's hand-off activity. */
+    const val HELPER_ACTIVITY = "com.lmalakar.onecr.rollbackhelper.MainActivity"
+
+    /**
+     * The push extras, IDENTICAL to the v0.3.17–v0.3.21 strings: the
+     * helper (any vintage) launches oneCR with the backup's content URI in
+     * [RESTORE_EXTRA_URI] and the backup's origin version in
+     * [RESTORE_EXTRA_VERSION]. v0.3.17–v0.3.21 restored silently;
+     * v0.3.23+ show the "Your data arrived" screen (one tap) — same wire
+     * format, visible payload.
+     */
+    const val RESTORE_EXTRA_URI = "com.lmalakar.onecr.rollbackhelper.extra.RESTORE_URI"
+    const val RESTORE_EXTRA_VERSION = "com.lmalakar.onecr.rollbackhelper.extra.RESTORE_VERSION"
+
+    /** The hand-off extras Helper 2.0 receives (the APK + the backup). */
+    const val HELPER_EXTRA_APK_URI = "com.lmalakar.onecr.rollbackhelper.extra.APK_URI"
+    const val HELPER_EXTRA_BACKUP_URI = "com.lmalakar.onecr.rollbackhelper.extra.BACKUP_URI"
+    const val HELPER_EXTRA_TARGET_VERSION =
+        "com.lmalakar.onecr.rollbackhelper.extra.TARGET_VERSION"
+    const val HELPER_EXTRA_BACKUP_VERSION =
+        "com.lmalakar.onecr.rollbackhelper.extra.BACKUP_VERSION"
+    const val HELPER_EXTRA_TARGET_RESTORE_CAPABLE =
+        "com.lmalakar.onecr.rollbackhelper.extra.TARGET_RESTORE_CAPABLE"
+
+    /** The bundled Helper 2.0 APK asset, offered offline by the sheet. */
+    const val HELPER_ASSET_NAME = "oneCR-rollback-helper.apk"
+
+    /**
+     * True when the rollback helper is installed — the guided way's gate.
+     */
+    fun helperInstalled(context: Context): Boolean = runCatching {
+        context.packageManager.getPackageInfo(HELPER_PACKAGE, 0)
+        true
+    }.getOrDefault(false)
+
+    /**
+     * v0.3.23: the guided way's HAND-OFF — oneCR launches Helper 2.0 with
+     * read grants for the rollback APK and the data backup, and the helper
+     * copies both into its own private storage (the one place that survives
+     * oneCR's uninstall on every Android version). Returns false when the
+     * helper cannot be launched (not installed).
+     */
+    fun handOffToHelper(
+        context: Context,
+        apkFile: File,
+        targetVersion: String,
+        backupVersion: String,
+        targetRestoreCapable: Boolean,
+    ): Boolean = runCatching {
+        val intent = Intent().setClassName(HELPER_PACKAGE, HELPER_ACTIVITY)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .putExtra(HELPER_EXTRA_APK_URI, fileUri(context, apkFile).toString())
+            .putExtra(
+                HELPER_EXTRA_BACKUP_URI,
+                fileUri(context, stagingFile(context)).toString(),
+            )
+            .putExtra(HELPER_EXTRA_TARGET_VERSION, targetVersion)
+            .putExtra(HELPER_EXTRA_BACKUP_VERSION, backupVersion)
+            .putExtra(HELPER_EXTRA_TARGET_RESTORE_CAPABLE, targetRestoreCapable)
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+
+    /** The FileProvider URI for a file under files/updates. */
+    private fun fileUri(context: Context, file: File): Uri =
+        androidx.core.content.FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
 
     /**
      * v0.3.17: the private staging copy the archive step writes. Inside the
@@ -453,6 +533,49 @@ object RollbackDataBackup {
             .sortedByDescending { it.lastModified() }
             .firstOrNull { it.length() > 0L && !wasRestored(context, it.name) }
             ?.name
+    }
+
+    // ------------------------------------------------------------------
+    // v0.3.23 — post-restore finalization
+    // ------------------------------------------------------------------
+
+    /**
+     * v0.3.23: the anti-nag sweep after a SUCCESSFUL restore. A helper push
+     * restores the helper's held copy, but the timestamped archive in
+     * Downloads is a DIFFERENT name — unmarked, it would raise the "Your
+     * data is waiting" screen again on the very next launch, nagging a user
+     * whose data is already back. After any successful restore this marks
+     * every remaining backup candidate restored and deletes the Downloads
+     * copies best-effort (the exact [restorePending] cleanup, applied to
+     * the whole family). The Settings door never closes either way: a
+     * SAF-picked archive restores regardless of markers.
+     */
+    fun finalizeAllBackups(context: Context) {
+        runCatching {
+            val names = mutableListOf<String>()
+            if (Build.VERSION.SDK_INT >= 29) {
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+                    "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? AND ${MediaStore.Downloads.IS_PENDING} = 0",
+                    arrayOf("$BACKUP_PREFIX%"),
+                    null,
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        cursor.getString(0)?.let { names += it }
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    ?.listFiles { f -> f.isFile && f.name.startsWith(BACKUP_PREFIX) }
+                    ?.forEach { names += it.name }
+            }
+            names.forEach { name ->
+                if (!wasRestored(context, name)) markRestored(context, name)
+                deleteBackupQuietly(context, name)
+            }
+        }
     }
 
     // ------------------------------------------------------------------
