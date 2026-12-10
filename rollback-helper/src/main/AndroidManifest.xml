@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    oneCR Rollback Helper 2.0 (v0.3.23) — the visible guide that carries a
+    rollback across oneCR's uninstall (docs/ROLLBACK-PLAN.md, Way A).
+
+    What it is NOT: the v0.3.13–v0.3.21 automaton. This helper has a
+    launcher icon, shows a four-step checklist with one button per step, and
+    never runs anything the user did not tap. It exists because the actor
+    that guides steps 2+ of a rollback must live OUTSIDE oneCR — oneCR's
+    process dies with the uninstall.
+
+    No INTERNET, no storage, no services, no notifications, no data
+    collection. It holds two files the user's own oneCR handed it (the
+    rollback APK and the data backup) in its private storage and serves them
+    to the system installer and back to oneCR through read-only content
+    URIs.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Step 2: opens the system package installer for the held APK. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Step 1 (oneCR) and step 4 (the helper itself): Android's uninstall
+         dialog is always the confirmation. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+
+    <application
+        android:label="oneCR Rollback Helper"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+        <!--
+            v2.0: a REAL launcher icon again (v0.3.15 had removed it to make
+            the helper silent). After oneCR is uninstalled this is the only
+            guided entry point left — it must be findable. exported=true:
+            oneCR launches it explicitly by package/class with the hand-off
+            extras; singleTask so a re-delivered hand-off lands in
+            onNewIntent instead of stacking copies.
+        -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            Live state only — NOT automation (v2.0's core rule). Both actions
+            are protected system broadcasts (only the system can send them):
+              - oneCR fully removed → the checklist advances to step 2;
+              - oneCR added back    → the checklist advances to step 3.
+            The receiver never fires an installer, never deletes anything,
+            never sends notifications: it bumps the persisted stage and
+            brings the checklist to the front so the user sees the next
+            button. exported=true is required for system broadcasts.
+        -->
+        <receiver
+            android:name=".StateReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_FULLY_REMOVED" />
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+            Serves the two files the helper holds (filesDir/oneCR-rollback.apk
+            and filesDir/oneCR-data-backup.zip) through read-only content
+            URIs — the system installer (step 2) and oneCR's restore push
+            (step 3) both read through it. grantUriPermissions + the explicit
+            per-intent read grant: no other app can open these URIs.
+        -->
+        <provider
+            android:name=".HeldFilesProvider"
+            android:authorities="com.lmalakar.onecr.rollbackhelper.apk"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+
+</manifest>
