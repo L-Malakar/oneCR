@@ -4,6 +4,87 @@ All notable changes to oneCR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project versioning
 is `MAJOR.MINOR.PATCH` from `gradle.properties` (`VERSION_NAME`).
 
+## [0.3.23] — 2026-12-10
+
+The rollback system rebuilt from zero, plan first. v0.3.22 was the worst
+version for one structural reason: its step buttons lived INSIDE the app
+that step 1 uninstalls — the moment the user confirmed the uninstall, the
+guide vanished and they were stranded mid-rollback. v0.3.23 starts with the
+working plan ([docs/ROLLBACK-PLAN.md](docs/ROLLBACK-PLAN.md)) and rebuilds
+the whole system on its two irreversible lessons: a rollback needs a guide
+that SURVIVES the uninstall, and that guide must never automate what the
+user cannot see.
+
+### Added
+- **The working plan** — `docs/ROLLBACK-PLAN.md`: the goal, the immutable
+  Android constraints (downgrade block, uninstall data wipe, scoped-storage
+  orphaning, no cross-app private writes), the two-way architecture, the
+  restore contract, the honest compatibility matrix, the acceptance test
+  every release must pass, and the standing release-discipline rule.
+- **Guided way — Helper 2.0, the visible rollback guide.** The helper app
+  returns (`:rollback-helper`, package `com.lmalakar.onecr.rollbackhelper`,
+  versionCode 7 / v2.0 — replaces any v1.x leftover) rebuilt as the opposite
+  of the v0.3.15–v0.3.21 automaton: a launcher icon you can find AFTER
+  oneCR is gone, a four-step checklist with ONE BUTTON PER STEP, live state
+  from the system's own PACKAGE_REMOVED/PACKAGE_ADDED broadcasts, and
+  nothing — nothing — runs without a tap. Before anything destructive oneCR
+  HANDS-OFF the rollback APK + the data backup into the helper's own
+  private storage (read-granted through the FileProvider, verified
+  non-empty); the helper then walks: 1. uninstall oneCR (Android's own
+  dialog), 2. install the old version (the helper's held APK), 3. load the
+  data back (launched into oneCR with the backup's content URI), 4. clean
+  up (delete the held files; uninstall the helper — both optional, never
+  automatic). The helper APK ships inside the main app (offline install
+  from assets) and beside it as `oneCR-rollback-helper-v2.0.apk`.
+- **The one-tap restore screen** — replaces v0.3.22's two-step
+  "Finish-rollback wizard" with one purpose: "Your data is waiting / Your
+  data arrived". One primary **Load my data** button; a permission card
+  only where the grant actually helps (Android 10–12 with an unreadable
+  archive); the system file picker as the always-available route (no
+  permission on any Android version); "Start fresh" as the honest way out.
+- **The restore push is back — visible.** MainActivity again speaks the
+  v0.3.17–v0.3.21 launch-extras protocol
+  (`…rollbackhelper.extra.RESTORE_URI` / `RESTORE_VERSION`, identical
+  strings), so Helper 2.0 restores any helper-aware oneCR ever shipped —
+  but on v0.3.23+ the push raises the "Your data arrived" screen instead of
+  restoring silently. Deduped by intent hash; guarded by the idempotence
+  marker.
+
+### Changed
+- **The way chooser** now offers three honest ways for an older target:
+  **In place — keeps everything** (while a bridge is live), **Guided — with
+  the rollback helper (Recommended)** and **Manual — Downloads folder** —
+  each description states exactly who holds the lifeline and what happens
+  after the uninstall. `RollbackMethod`'s `STEP_BY_STEP` became `MANUAL`,
+  and `HELPER` returns.
+- **The manual panel prints the FULL post-uninstall instructions BEFORE
+  step 1 fires** — open Downloads, tap `oneCR-v<x>.apk`, confirm, open
+  oneCR, tap Load my data — because after the uninstall this app cannot
+  say another word.
+- **"Start fresh" no longer hides a backup forever.** The dismissal still
+  stops the wizard from nagging, but Settings → Roll back → **Restore a
+  data backup** lists any archive any time — the manual door never closes.
+- **The support matrix is honest in-app**: rolling back to a target older
+  than v0.3.17 (no restore code at all) triggers the red data-loss warning
+  BEFORE anything is deleted; the backup stays safe (helper + Downloads)
+  and any v0.3.17+ install loads it later.
+- The v0.3.22 "retired helper" cleanup card is gone — a leftover helper is
+  an UPDATE target now, not garbage.
+- Version 0.3.23 (versionCode 31).
+
+### Fixed
+- **"The data can not load in the old version" — the structural fix.** The
+  restore now has a reader-independent courier (the helper's own storage)
+  and a permission-independent route (SAF picker) on every Android version,
+  and every failure surfaces on a screen with a retry button instead of a
+  silent sweep finding nothing.
+- The guided hand-off works from both download pipelines: the private APK
+  is ensured via the DownloadManager URI when the system download path
+  skipped it.
+
+See [docs/ROLLBACK-PLAN.md](docs/ROLLBACK-PLAN.md) for the full design and
+the acceptance test.
+
 ## [0.3.22] — 2026-12-10
 
 The helper retires; the user takes over — one button per step. v0.3.21's
