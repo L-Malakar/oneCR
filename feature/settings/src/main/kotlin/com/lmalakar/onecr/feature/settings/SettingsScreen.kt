@@ -187,15 +187,18 @@ fun SettingsScreen(
     rollbackProgress: RollbackProgressUi?,
     rollbackBlocked: RollbackBlockedUi?,
     rollbackMethod: RollbackMethodUi?,
-    retiredHelperInstalled: Boolean,
+    // v0.3.23: the guided way's helper state.
+    helperInstalled: Boolean,
+    helperHandoffPending: Boolean,
     onLoadRollbackVersions: (force: Boolean) -> Unit,
     onRollbackTo: (RollbackVersionUi, RollbackMethodUi?, skipBackup: Boolean) -> Unit,
     onRetryRollback: () -> Unit,
     onOpenRollbackInstaller: () -> Unit,
     onUninstallForRollback: () -> Unit,
     onOpenRollbackDownloads: () -> Unit,
-    // v0.3.22: the retired helper's one-tap removal.
-    onRemoveRetiredHelper: () -> Unit,
+    // v0.3.23: install Helper 2.0 from the bundled APK / the hand-off.
+    onInstallHelper: () -> Unit,
+    onContinueInHelper: () -> Unit,
     // v0.3.20: the manual restore door (SAF pick of a downloaded backup).
     onRestoreBackupFile: () -> Unit,
     // v0.3.21: the in-place downgrade's availability (a live privilege
@@ -290,14 +293,16 @@ fun SettingsScreen(
                 rollbackProgress = rollbackProgress,
                 rollbackBlocked = rollbackBlocked,
                 rollbackMethod = rollbackMethod,
-                retiredHelperInstalled = retiredHelperInstalled,
+                helperInstalled = helperInstalled,
+                helperHandoffPending = helperHandoffPending,
                 onLoadRollbackVersions = onLoadRollbackVersions,
                 onRollbackTo = onRollbackTo,
                 onRetryRollback = onRetryRollback,
                 onOpenRollbackInstaller = onOpenRollbackInstaller,
                 onUninstallForRollback = onUninstallForRollback,
                 onOpenRollbackDownloads = onOpenRollbackDownloads,
-                onRemoveRetiredHelper = onRemoveRetiredHelper,
+                onInstallHelper = onInstallHelper,
+                onContinueInHelper = onContinueInHelper,
                 onRestoreBackupFile = onRestoreBackupFile,
                 inPlaceDowngradeAvailable = inPlaceDowngradeAvailable,
                 onUninstallApp = onUninstallApp,
@@ -370,15 +375,18 @@ private fun RootSettings(
     rollbackProgress: RollbackProgressUi?,
     rollbackBlocked: RollbackBlockedUi?,
     rollbackMethod: RollbackMethodUi?,
-    retiredHelperInstalled: Boolean,
+    // v0.3.23: the guided way's helper state.
+    helperInstalled: Boolean,
+    helperHandoffPending: Boolean,
     onLoadRollbackVersions: (force: Boolean) -> Unit,
     onRollbackTo: (RollbackVersionUi, RollbackMethodUi?, skipBackup: Boolean) -> Unit,
     onRetryRollback: () -> Unit,
     onOpenRollbackInstaller: () -> Unit,
     onUninstallForRollback: () -> Unit,
     onOpenRollbackDownloads: () -> Unit,
-    // v0.3.22: the retired helper's one-tap removal.
-    onRemoveRetiredHelper: () -> Unit,
+    // v0.3.23: install Helper 2.0 from the bundled APK / the hand-off.
+    onInstallHelper: () -> Unit,
+    onContinueInHelper: () -> Unit,
     // v0.3.20: the manual restore door (SAF pick of a downloaded backup).
     onRestoreBackupFile: () -> Unit,
     // v0.3.21: the in-place downgrade's availability (a live privilege
@@ -838,7 +846,8 @@ private fun RootSettings(
             onOpenInstaller = onOpenRollbackInstaller,
             onUninstall = onUninstallForRollback,
             onOpenDownloads = onOpenRollbackDownloads,
-            onRemoveRetiredHelper = onRemoveRetiredHelper,
+            onInstallHelper = onInstallHelper,
+            onContinueInHelper = onContinueInHelper,
             onDismiss = { versionSheetFilter = null },
             filter = versionSheetFilter ?: RollbackSheetFilter.ALL,
             backup = rollbackBackup,
@@ -854,8 +863,9 @@ private fun RootSettings(
             // v0.3.21: the in-place way leads the chooser while the bridge
             // can run `pm install -r -d`.
             inPlaceAvailable = inPlaceDowngradeAvailable,
-            // v0.3.22: the retired helper's cleanup card.
-            retiredHelperInstalled = retiredHelperInstalled,
+            // v0.3.23: the guided way's helper state.
+            helperInstalled = helperInstalled,
+            helperHandoffPending = helperHandoffPending,
         )
     }
 
