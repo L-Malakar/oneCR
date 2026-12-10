@@ -53,14 +53,11 @@ rootProject.name = "oneCR"
 
 include(":app")
 
-// v0.3.22: the rollback helper module is GONE — its automation kept failing
-// on real devices ("App not found", leftover APKs, pushed restores that
-// silently missed), so the helper way is retired and replaced by the
-// step-by-step rollback: three buttons the user taps one after one
-// (delete the installed version → check the permissions → install the
-// rollback version and load the .zip data). No second app survives the
-// uninstall anymore; the public Downloads folder carries the APK and the
-// data backup instead.
+// v0.3.23: the rollback helper returns as Helper 2.0 — the visible,
+// user-paced guide app that carries a rollback across oneCR's uninstall
+// (docs/ROLLBACK-PLAN.md, Way A). Same applicationId as the v0.3.13–v0.3.21
+// vintage, so it replaces any leftover install.
+include(":rollback-helper")
 
 include(":core:common")
 include(":core:model")
